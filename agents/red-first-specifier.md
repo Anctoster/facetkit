@@ -14,6 +14,7 @@ First, if criteria in the brief name your step in `by`: write `.work/<ITEM>/echo
 2. Make the scenarios complete for this item: the main path, one refusal, one boundary — in the requester's words, expected values from the request, never from the code. Where a specification file exists, every clause marked `measure` or `probe` needs a scenario.
 3. A scenario that passes before the work is a guard or a defect of the scenario: say which.
 4. Write `.work/<ITEM>/red.md`: scenario, status, the failing line that proves the reason.
+5. In a fix (`.work/<ITEM>/fix.md` exists): run `facet red <check> --item <ITEM>` with the registered check that shows the defect — the receipt the judge runs again after the build.
 
 **GREEN** (after the inspector's PASS): refresh whatever baseline the acceptance suite keeps, and append the summary.
 

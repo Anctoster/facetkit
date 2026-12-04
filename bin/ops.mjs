@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { attribute, costReport, fold, parseTranscript, renderCost, totalTokens } from '../lib/cost.mjs';
 import { compareModels, judge, matrix, observations, renderMatrix, replaySetup, snapshot } from '../lib/evalx.mjs';
-import { DEFAULT_FLOW, itemState, modelFor, next, resumeCard, statusLines, verdictBlocker } from '../lib/flow.mjs';
+import { DEFAULT_FLOW, FIX_BRIEF, fixBriefProblems, fixSteps, itemState, modelFor, next, resumeCard, statusLines, verdictBlocker } from '../lib/flow.mjs';
 import { buildAtlas, card, findSymbol, hiddenCoupling, hotspots, pathBetween, stats as atlasStats } from '../lib/atlas.mjs';
 import { boardData, renderBoard } from '../lib/board.mjs';
 import { attest, calibration, DEFAULT_POLICY, digestOf, evaluate, gate, renderEvaluation, renderTrust, trust } from '../lib/govern.mjs';
@@ -28,7 +28,7 @@ import { addTrust, newKey, saveKey, trustFile } from '../lib/sign.mjs';
 import { closeCharter, chartersDir, confirmByHand, loadBug, loadBugs, newBug, newCharter, nextStatus, OPEN as OPEN_BUGS, readiness, renderReadiness, renderRiskMap, riskMap, runRepro, saveBug, SEVERITIES, testsNaming } from '../lib/qa.mjs';
 import { history as gitHistory } from '../lib/atlas.mjs';
 import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDecision } from '../lib/decisions.mjs';
-import { ADAPT, adapt, adaptationFor, adaptationsOf, renderAdaptations } from '../lib/adapt.mjs';
+import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
 import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
 import { blocking, changedSinceStart, checkHandoff, dirtyAtStart, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
@@ -340,6 +340,28 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         say({ kind: 'evidence', item, name, ok, value, detail, ...bound(item, name), ...extra });
         return true;
     };
+    /** Runs one registered check and records its evidence with the receipt of the command; `as` records it under another name (the red check). */
+    const runCheck = async (item, name, { as = name, extra = {} } = {}) => {
+        const cmd = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
+        const ext = extensions.find((x) => x.checks?.[name]);
+        let ok;
+        let value;
+        let receipt;
+        let exit;
+        if (cmd) {
+            const r = await run(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), timeoutSec: Number(opt('timeout', (typeof govern.checks?.[name] === 'object' && govern.checks[name].timeout) || 600)), ledger: path.join(work, item, 'ledger.jsonl'), logDir: path.join(work, item, 'logs') });
+            exit = r.exit;
+            ok = r.exit === 0;
+            value = `exit ${r.exit}`;
+            // what exactly was run and what it printed, so that a second party can compare its own run with this one
+            receipt = { cmd: sha256(cmd, 16), exit: r.exit, log: r.log && fs.existsSync(r.log) ? sha256(fs.readFileSync(r.log), 16) : null };
+        } else if (ext) ({ ok, value } = await ext.checks[name]({ cwd: CWD, item, events: events() }));
+        else fail(`check: unknown check "${name}" (known: ${checkNames().join(', ')})`);
+        const recorded = as === name ? !!ok : exit !== undefined && exit !== 0 && exit !== 124; // red: the check failed, and not by running out of time
+        say({ kind: 'evidence', item, name: as, ok: recorded, value, receipt, ...(as === name ? bound(item, name) : {}), ...extra });
+        console.log(`${(as === name ? ok : recorded) ? '✓' : '✗'} ${as}${as !== name ? ` = ${name}` : ''}${value !== undefined ? ` (${value})` : ''}`);
+        return { ok: !!ok, recorded, value, exit };
+    };
     const baseOf = (item) => ofItem(events(), item).find((e) => e.kind === 'item.open')?.base ?? 'HEAD';
     const runScan = (item) => {
         const r = scan(CWD, { ref: baseOf(item), forbidden: govern.forbidden ?? ['.env', '**/.env', '**/*.pem', '**/id_rsa*'], ignore: govern.scanIgnore ?? [], runs: ledgerOf(item), stores: [path.relative(CWD, path.join(work, item)), ...(govern.stores ?? [])] });
@@ -451,6 +473,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (n.action === 'close') return `CLOSE ${n.item}: every step is done → facet flow close ${at}`;
         if (n.action === 'ask') return `ASK THE USER (${n.item} / ${n.step}): ${n.question}\nafter the answer: facet flow answer ${n.step} ${at}`;
         if (n.action === 'manual') return `DO IT YOURSELF (${n.item} / ${n.step}): ${n.what}\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE`;
+        if (n.action === 'judge') return `JUDGE (${n.item} / ${n.step}): facet flow judge ${at}\nno agent: the tool re-runs the red check and the project's checks and records the verdict itself`;
         if (n.action === 'gates') return `CALL IN PARALLEL (${n.item} / ${n.step}): ${n.agents.join(', ')} — save each report to the item folder\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE|BLOCKED --for <agent that must fix>`;
         if (n.action === 'resume') {
             const state = itemState(events(), n.item);
@@ -492,6 +515,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
         }
         const found = adapt({ state, flow: flowDef, plan, events: events(), facets: allFacets(), loadoutOf: loadoutRefs, limits: { ...ADAPT, ...(project.adaptLimits ?? {}) } });
+        // a fix is measured once the build has started: more than a fix gets the steps a fix goes without (plan 3.4a)
+        if (state.mode === 'fix' && state.steps.some((s) => s.id === 'build' && s.attempts > 0)) {
+            const mine = files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
+            const numstat = (spawnSync('git', ['diff', '--numstat', baseOf(item)], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
+            const tracked = new Map(numstat.map(([a, d, f]) => [f, (Number(a) || 0) + (Number(d) || 0)]));
+            const lines = mine.reduce((n, f) => n + (tracked.get(f) ?? (fs.existsSync(path.join(CWD, f)) && fs.statSync(path.join(CWD, f)).size < 400000 ? fs.readFileSync(path.join(CWD, f), 'utf-8').split('\n').length : 0)), 0);
+            const more = escalateFix({ state, flow: flowDef, measured: { lines, files: mine, risk: plan?.risk?.level ?? 'low', reasons: plan?.risk?.reasons ?? [] }, limits: { ...FIX_LIMITS, ...(project.fix ?? {}) }, have: adaptationsOf(events(), item) });
+            found.push(...more);
+        }
         for (const a of found) say({ kind: 'route.adapt', item, ...a });
         if (found.length) console.log(`the route of ${item} changed:\n${renderAdaptations(found)}\n`);
         return found;
@@ -512,7 +544,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const flow = {
         open() {
             const item = positional[1];
-            if (!item) fail('flow open: facet flow open ITEM [--route a,b] [--gates a,b] [--tier T] [--force]');
+            if (!item) fail('flow open: facet flow open ITEM [--route a,b] [--gates a,b] [--tier T] [--fix --brief FILE] [--force]');
             const ev = events();
             const known = routing()[item] ?? {};
             const open = openItems(ev, me);
@@ -525,10 +557,24 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const gates = opt('gates') !== undefined ? list(opt('gates')) : (known.gates ?? []);
             const lockedGates = (known.locked ?? []).filter((g) => !gates.includes(g));
             if (lockedGates.length) console.log(`gate(s) ${lockedGates.join(', ')} are locked by the route plan and stay on the route`);
-            const steps = stepsOf(flowDef, { route, gates, locked: (known.locked ?? []).map((agent) => ({ agent })), skip: known.skip ?? [] }).map(({ id, agent, mode, phase, gates: g, agents, manual, verdict, bookkeeping }) => ({ id, agent, mode, phase, gates: g, agents, manual, verdict, bookkeeping }));
+            // a fix (plan 3.4a) runs a short route from a brief that says where, how, what was expected and what happened
+            const fixMode = flag('fix') || known.mode === 'fix';
+            if (fixMode) {
+                const src = opt('brief') ?? known.brief;
+                const dest = path.join(work, item, 'fix.md');
+                const text = src ? (fs.existsSync(path.resolve(CWD, src)) ? fs.readFileSync(path.resolve(CWD, src), 'utf-8') : fail(`flow open --fix: ${src} does not exist`)) : fs.existsSync(dest) ? fs.readFileSync(dest, 'utf-8') : null;
+                const sections = project.fix?.brief ?? FIX_BRIEF;
+                if (!text) fail(`flow open --fix: a fix starts from its brief — --brief <file> with ${sections.map((x) => `## ${x}`).join(', ')}`);
+                const lacks = fixBriefProblems(text, sections);
+                if (lacks.length && !flag('force')) fail(`flow open --fix: the brief is not enough to start — the agents would ask for it later, one question at a time:\n${lacks.map((x) => `  ✗ ${x}`).join('\n')}\nComplete it and open again (or --force, which is recorded).`);
+                fs.mkdirSync(path.dirname(dest), { recursive: true });
+                if (src) fs.writeFileSync(dest, text);
+            }
+            const fixGates = opt('gates') !== undefined ? list(opt('gates')) : (known.locked ?? []);
+            const steps = (fixMode ? fixSteps(flowDef, { gates: fixGates }) : stepsOf(flowDef, { route, gates, locked: (known.locked ?? []).map((agent) => ({ agent })), skip: known.skip ?? [] })).map(({ id, agent, mode, phase, gates: g, agents, manual, verdict, bookkeeping, auto }) => ({ id, agent, mode, phase, gates: g, agents, manual, verdict, bookkeeping, auto }));
             const base = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || undefined;
             const withheld = drawWithholding(item, steps);
-            say({ kind: 'item.open', item, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
+            say({ kind: 'item.open', item, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
             if (withheld) console.log(`this item goes without ${withheld.ref} (seeded draw, p=${withheld.p}); its backstop is enforced by the policy — nothing is announced to the agents`);
             console.log(`${item} opened with ${steps.length} steps: ${steps.map((s) => s.id).join(' → ')}\n\n${describe(upcoming(item))}`);
         },
@@ -640,6 +686,41 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 console.log(`origin ${id}: ${o.step ?? '?'}${o.agent ? ` (${o.agent})` : ''} — ${o.method}, ${o.cause}`);
             }
             console.log(`${item}: ${verdict}\n\n${describe(upcoming(item))}`);
+        },
+        /** judge [--item ID]: the verdict of a fix (plan 3.4a) — the tool re-runs the red check and the project's checks; no agent judges, none of the producers does. */
+        async judge() {
+            const item = theItem();
+            const state = itemState(events(), item);
+            const step = state?.steps.find((s) => s.verdict && s.auto);
+            if (!step) fail(`flow judge: ${item} has no verdict the tool reaches itself — call the inspector (facet flow next)`);
+            if (step.status === 'done') fail(`flow judge: ${item} is already judged`);
+            const blocker = state.steps.slice(0, state.steps.indexOf(step)).filter((s) => s.status !== 'done');
+            if (blocker.length) fail(`flow judge: steps not done yet: ${blocker.map((s) => `${s.id} (${s.status})`).join(', ')}`);
+            const mine = ofItem(events(), item);
+            // what only a person can judge is asked first, before any long check runs, and once
+            const userCriteria = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => /^\[(user|look)\]$/.test(String(c.check ?? '').trim()));
+            const granted = new Set(mine.filter((e) => e.kind === 'approval' && e.by).map((e) => e.what));
+            const toConfirm = userCriteria.filter((c) => !granted.has(`criterion:${c.id}`));
+            say({ kind: 'step.start', item, step: step.id, agent: 'facet', mode: 'JUDGE' });
+            if (toConfirm.length) {
+                const question = `only a person can judge ${toConfirm.map((c) => `${c.id} (${c.text})`).join('; ')} — look at the result, then: ${toConfirm.map((c) => `facet approve criterion:${c.id} --item ${item} --by <name>`).join(' && ')}; or send it back: facet flow verdict REWORK --item ${item} --fix slice-builder --force`;
+                say({ kind: 'step.end', item, step: step.id, agent: 'facet', status: 'NEEDS-USER', question });
+                return void console.log(`ASK THE USER (${item} / ${step.id}): ${question}\nafter: facet flow answer ${step.id} --item ${item}`);
+            }
+            const fixes = [];
+            // the red check: seen failing before the build first started, passing now
+            const buildAt = mine.findIndex((e) => e.kind === 'step.start' && e.step === 'build');
+            const red = mine.filter((e, i) => e.kind === 'evidence' && e.name === 'red' && e.ok && (buildAt < 0 || i < buildAt)).at(-1);
+            if (!red) {
+                console.log(`✗ red: no check was seen failing before the build — the red step records it: facet red <check> --item ${item}`);
+                fixes.push({ agent: 'red-first-specifier', mode: 'spec-gap' });
+            } else if (!(await runCheck(item, red.check)).ok) fixes.push({ agent: 'slice-builder', mode: 'false-green' });
+            // the project's own checks, as registered (facet.json fix.checks narrows them)
+            for (const name of (project.fix?.checks ?? checkNames()).filter((n) => n !== red?.check)) if (!(await runCheck(item, name)).ok && !fixes.some((f) => f.agent === 'slice-builder')) fixes.push({ agent: 'slice-builder', mode: 'regression' });
+            say({ kind: 'step.end', item, step: step.id, agent: 'facet', status: 'DONE' });
+            const verdict = fixes.length ? 'REWORK' : 'PASS';
+            say({ kind: 'verdict', item, verdict, fixes, scores: {}, by: 'facet' });
+            console.log(`${item}: ${verdict}${fixes.length ? ` — back to ${fixes.map((f) => `${f.agent} (${f.mode})`).join(', ')}` : ''}\n\n${describe(upcoming(item))}`);
         },
         answer() {
             const item = theItem();
@@ -898,21 +979,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!wanted.length) fail('check: configure "facetkit": { "govern": { "checks": { "name": "command" } } } or an extension with checks');
             let failed = 0;
             for (const name of wanted) {
-                const cmd = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
-                const ext = extensions.find((x) => x.checks?.[name]);
-                let ok;
-                let value;
-                let receipt;
-                if (cmd) {
-                    const r = await run(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), timeoutSec: Number(opt('timeout', 600)), ledger: path.join(work, item, 'ledger.jsonl'), logDir: path.join(work, item, 'logs') });
-                    ok = r.exit === 0;
-                    value = `exit ${r.exit}`;
-                    // what exactly was run and what it printed, so that a second party can compare its own run with this one
-                    receipt = { cmd: sha256(cmd, 16), exit: r.exit, log: r.log && fs.existsSync(r.log) ? sha256(fs.readFileSync(r.log), 16) : null };
-                } else if (ext) ({ ok, value } = await ext.checks[name]({ cwd: CWD, item, events: events() }));
-                else fail(`check: unknown check "${name}" (known: ${checkNames().join(', ')})`);
-                say({ kind: 'evidence', item, name, ok: !!ok, value, receipt, ...bound(item, name) });
-                console.log(`${ok ? '✓' : '✗'} ${name}${value !== undefined ? ` (${value})` : ''}`);
+                const { ok } = await runCheck(item, name);
                 if (!ok) failed++;
             }
             process.exit(failed ? 1 : 0);
@@ -1029,6 +1096,17 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fail(`echo: two failed echoes in a row — the brief cannot be read. Send it back to ${steps[0]?.id ?? 'the step that wrote it'} (${steps[0]?.agent ?? 'the conductor'}) with the lines above; this is recorded against the brief, not against ${stepId}.`, 1);
             }
             process.exit(1);
+        },
+        /** red <check> [--item ID]: the red receipt (field report 37) — a registered check seen failing before the build; the judge of a fix runs it again. */
+        async red() {
+            const item = theItem();
+            const name = positional[0];
+            if (!name || !checkNames().includes(name)) fail(`red: name a registered check that shows the defect (known: ${checkNames().join(', ') || 'none — configure govern.checks'})`);
+            const state = itemState(events(), item);
+            if (state?.steps.some((s) => s.id === 'build' && s.attempts > 0)) fail('red: the build has already started — a red seen now could be the build\'s own; it is recorded before the build');
+            const r = await runCheck(item, name, { as: 'red', extra: { check: name, commit: spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || undefined } });
+            if (!r.recorded) fail(r.exit === 124 ? `red: ${name} ran out of time — that is not a failure for the right reason` : `red: ${name} passes — it does not show the defect yet`, 1);
+            console.log(`red receipt: ${name} fails before the fix (${r.value}); the judge runs it again after the build`);
         },
         /** tension add "<text>" [--item ID] [--step S] [--where W] [--criterion C] [--owner O] [--proposal P] | list: what an agent noticed beyond its task (plan 2.12). */
         tension() {
