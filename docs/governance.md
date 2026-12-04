@@ -234,6 +234,24 @@ facet approve territory:slice-builder:acceptance/lib/** --item P12 --by ann
 
 The approval holds for the item, across restarts. `flow end` names every problem of the step in one answer — the handoff, the criteria, the territory and the gates — so the agent fixes them in one round.
 
+## Long checks (0.9)
+
+A check may carry its own limit and say how far it got when the limit cuts it off:
+
+```json
+"govern": { "checks": { "accept": { "run": "npm run accept", "timeout": 1800, "progress": { "pass": "^\\s*✓", "fail": "^\\s*✗" } } } }
+```
+
+The limit is kept even when a process that left the group (a browser in its own session) holds the output open: after a short grace the run is over, exit 124. A run cut off records `timed out after N s: P passed, F failed so far` — information, never a pass.
+
+A full run a person made on an idle machine comes in without spending the agents' budget:
+
+```bash
+facet evidence import accept --log full.log --exit 0 --by ann --note "idle machine, 28 min"
+```
+
+It is refused for another commit than the working tree's, for uncommitted changes to tracked files, and for an agent's name. It is recorded with the receipt of the registered command and the hash of the log (kept in the item's folder), as isolation `declared:<name>` — a person's statement, not an independent witness.
+
 ## A fix: the short route (0.9)
 
 A defect with a known complaint does not need a map, a design, a specification review, a mutation agent and an inspector. In December's field report five such fixes cost more than ten features: most of the time went to steps and stops, not to the change.

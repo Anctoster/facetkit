@@ -326,8 +326,8 @@ for (const spec of project.extensions ?? []) {
     extensions.push(mod.default ?? mod);
 }
 const ops = opsCommands({ CWD, KIT, project, opt, opts, flag, list, fail, positional, work, readJson, loadoutsFile, extensions, skills: () => loadSkills(skillDirs) });
-const { evidence, ...opsRest } = ops;
-Object.assign(commands, opsRest, setupCommands({ CWD, KIT, opt, flag, fail, skills: () => loadSkills(skillDirs) }), ...extensions.map((x) => x.commands ?? {}));
+const { evidence, evidenceImport, ...opsRest } = ops;
+Object.assign(commands, opsRest, { evidence: evidenceImport }, setupCommands({ CWD, KIT, opt, flag, fail, skills: () => loadSkills(skillDirs) }), ...extensions.map((x) => x.commands ?? {}));
 
 // every use of a tool inside an item leaves a line in its ledger: that is how adherence to a rule is seen
 if (item && command && !['flow', 'run', 'ledger', 'ci-verify'].includes(command)) { // ci-verify is a CI run, not an agent's use of a tool

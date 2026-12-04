@@ -353,7 +353,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         return true;
     };
     /** Runs one registered check and records its evidence with the receipt of the command; `as` records it under another name (the red check). */
-    const runCheck = async (item, name, { as = name, extra = {} } = {}) => {
+    const runCheck = async (item, name, { as = name, extra: given = {} } = {}) => {
+        let extra = given;
         const cmd = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
         const ext = extensions.find((x) => x.checks?.[name]);
         let ok;
@@ -361,10 +362,19 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         let receipt;
         let exit;
         if (cmd) {
-            const r = await run(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), timeoutSec: Number(opt('timeout', (typeof govern.checks?.[name] === 'object' && govern.checks[name].timeout) || 600)), ledger: path.join(work, item, 'ledger.jsonl'), logDir: path.join(work, item, 'logs') });
+            const conf = typeof govern.checks?.[name] === 'object' ? govern.checks[name] : {};
+            const limit = Number(opt('timeout', conf.timeout || 600));
+            const r = await run(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), timeoutSec: limit, ledger: path.join(work, item, 'ledger.jsonl'), logDir: path.join(work, item, 'logs') });
             exit = r.exit;
             ok = r.exit === 0;
             value = `exit ${r.exit}`;
+            // a run cut off by its time limit still says how far it got (field report 44): counted from the log with the check's own patterns
+            if (r.exit === 124 && conf.progress && r.log && fs.existsSync(r.log)) {
+                const text = fs.readFileSync(r.log, 'utf-8');
+                const count = (re) => (re ? (text.match(new RegExp(re, 'gm')) ?? []).length : null);
+                extra = { ...extra, partial: { passed: count(conf.progress.pass), failed: count(conf.progress.fail), limit } };
+                value = `timed out after ${limit} s: ${extra.partial.passed ?? '?'} passed, ${extra.partial.failed ?? '?'} failed so far`;
+            }
             // what exactly was run and what it printed, so that a second party can compare its own run with this one
             receipt = { cmd: sha256(cmd, 16), exit: r.exit, log: r.log && fs.existsSync(r.log) ? sha256(fs.readFileSync(r.log), 16) : null };
         } else if (ext) ({ ok, value } = await ext.checks[name]({ cwd: CWD, item, events: events() }));
@@ -1111,6 +1121,32 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fail(`echo: two failed echoes in a row — the brief cannot be read. Send it back to ${steps[0]?.id ?? 'the step that wrote it'} (${steps[0]?.agent ?? 'the conductor'}) with the lines above; this is recorded against the brief, not against ${stepId}.`, 1);
             }
             process.exit(1);
+        },
+        /** evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note …]: a run a person made outside the agents' budget (field report 44). */
+        evidenceImport() {
+            const [sub, name] = positional;
+            if (sub !== 'import' || !name) fail('evidence: facet evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note "…"]');
+            const item = theItem();
+            if (!checkNames().includes(name)) fail(`evidence import: "${name}" is not a registered check (known: ${checkNames().join(', ')})`);
+            const by = opt('by');
+            const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
+            if (!by || agents.has(by)) fail('evidence import: --by names the person who ran it — not an agent of the route');
+            const file = opt('log') && path.resolve(CWD, opt('log'));
+            if (!file || !fs.existsSync(file)) fail('evidence import: --log FILE — the whole output of the run, as it was printed');
+            if (opt('exit') === undefined || !/^\d+$/.test(String(opt('exit')))) fail('evidence import: --exit N — the exit code of the run');
+            const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+            const commit = opt('commit') ?? head;
+            if (!head || !commit || !head.startsWith(commit) && !commit.startsWith(head.slice(0, commit.length))) fail(`evidence import: the run was made on ${commit}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
+            const dirty = (spawnSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean).map((l) => l.slice(3)).filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
+            if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
+            const cmdOf = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
+            const exit = Number(opt('exit'));
+            const text = fs.readFileSync(file);
+            const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
+            fs.mkdirSync(path.dirname(kept), { recursive: true });
+            fs.copyFileSync(file, kept);
+            say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, commit: head, note: opt('note'), log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
+            console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on ${head.slice(0, 10)}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
         },
         /** red <check> [--item ID]: the red receipt (field report 37) — a registered check seen failing before the build; the judge of a fix runs it again. */
         async red() {
