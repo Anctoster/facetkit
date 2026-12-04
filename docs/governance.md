@@ -252,6 +252,16 @@ facet evidence import accept --log full.log --exit 0 --by ann --note "idle machi
 
 It is refused for another commit than the working tree's, for uncommitted changes to tracked files, and for an agent's name. It is recorded with the receipt of the registered command and the hash of the log (kept in the item's folder), as isolation `declared:<name>` — a person's statement, not an independent witness.
 
+## What only the person can do (0.9)
+
+Some actions are the person's by design — writing a baseline, raising a limit, a commit. Declared in facet.json, they are listed when the item opens and asked when they fall due, all at once, before the step that needs them — not discovered when an agent stops:
+
+```json
+"owner": [ { "id": "baseline", "before": "green", "do": "npm run accept -- --write-baseline", "why": "only the owner writes the baseline" } ]
+```
+
+`facet flow did baseline --by ann` records it; an agent's name is refused. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
+
 ## A fix: the short route (0.9)
 
 A defect with a known complaint does not need a map, a design, a specification review, a mutation agent and an inspector. In December's field report five such fixes cost more than ten features: most of the time went to steps and stops, not to the change.
