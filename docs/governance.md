@@ -224,6 +224,20 @@ facet canary reveal --guard proof-inspector --caught yes             # …and re
 
 A guard that has never been shown a planted defect has an unknown catch rate, and `facet trust` says so.
 
+## A fix: the short route (0.9)
+
+A defect with a known complaint does not need a map, a design, a specification review, a mutation agent and an inspector. In December's field report five such fixes cost more than ten features: most of the time went to steps and stops, not to the change.
+
+```bash
+facet flow open P12 --fix --brief bug.md   # the brief: ## Where, ## Steps, ## Expected, ## Actual — or the open refuses
+facet red accept --item P12                # in the red step: a registered check seen failing before the build
+facet flow judge --item P12                # after the build: no agent
+```
+
+The route is red → build → (a gate the plan locks) → proof → commit. The proof is reached by the tool: it re-runs the red check, which must pass now, and the project's checks (`fix.checks` narrows them); a failure sends the item back to the agent whose part failed. The judge is not one of the producers, so the verdict is independent; it is a rerun on the same machine — `facet proof witness` in CI adds another. A criterion only a person can judge (`[user]`, `[look]`) is asked once, before any long check runs: `facet approve criterion:<id> --by <name>`.
+
+A fix is measured, not trusted: once the build has started, more than `fix.maxLines` changed lines (60), more than `fix.maxFiles` files (5), a high-risk plan of the changed files, or a file in `fix.visual` (globs of the screens a person has to look at) brings back what a fix goes without — the probe before the verdict and the inspector as the judge. The change is a `route.adapt` with its reason; nothing done is thrown away.
+
 ## What the agents noticed (0.8)
 
 An agent that sees something beyond its task — a wall drawn thicker than the description says, a retry loop that never gives up — records it and does not act on it:
