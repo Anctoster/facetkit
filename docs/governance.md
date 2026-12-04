@@ -58,7 +58,7 @@ When a step ends DONE, four gates are checked. Each refuses; `--force --reason` 
 | Gate | What it refuses |
 |---|---|
 | H1 | an OK a criterion of the step rests on that has no receipt, or was measured by another command than the one configured now. Checked again at `flow verdict PASS` for every criterion. Evidence facet records itself (`scan`, `trace`, …) needs none |
-| H2 | a `build` or `ops` step that changed the checks it is judged by: tests, check scripts, `facet.json`, the policy, `domain.json` — `govern.checkFiles` names others. Only a person lifts it: `facet approve check-files:<step> --by <name> --note "…"` |
+| H2 | a `build` or `ops` step that changed the checks it is judged by: tests, check scripts, `facet.json`, the policy, `domain.json` — `govern.checkFiles` names others. Only a person lifts it: `facet approve check-files:<step> --by <name> --note "…"`. Files are compared by content since the step's first start in the item (with `eval.snapshot`), so an untracked file nobody touched is not a change and a restart does not hide one. The approval records the content of each changed check file: it survives restarts of the step and stops covering as soon as a file changes again |
 | H4 | a placeholder in the lines the step added: `TODO`, `FIXME`, not implemented, an empty body — `govern.placeholders` names others |
 | H9 | a handoff that does not name each criterion of the step: `<id>: done`, `<id>: blocked — why`, `<id>: partial — what is left` |
 
