@@ -158,7 +158,7 @@ test('cli: a step whose handoff is not whole does not end DONE; the problems go 
     const refused = f('flow', 'end', 'open', '--status', 'DONE');
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /missing-section +## Done when/);
-    assert.match(refused.stderr, /not DONE until its handoff is whole/);
+    assert.match(refused.stderr, /the step is not DONE. Give all of these lines/);
     write(root, '.work/A/order.md', '# A — work order\n## Inputs\n- request: issue 1\n## Done when\n- a\n## Stop conditions\n- none\n## Budget\n- caps.json\n## Evidence\n$ git status → exit 0\n## Files changed\n- none\n');
     assert.equal(f('flow', 'end', 'open', '--status', 'DONE', '--tokens', '10').status, 0);
     const ev = readJournal(path.join(root, '.facet', 'journal')).filter((e) => e.kind === 'evidence' && e.name === 'handoff');
