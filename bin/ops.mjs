@@ -495,6 +495,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (n.action === 'close') return `CLOSE ${n.item}: every step is done → facet flow close ${at}`;
         if (n.action === 'ask') return `ASK THE USER (${n.item} / ${n.step}): ${n.question}\nafter the answer: facet flow answer ${n.step} ${at}`;
         if (n.action === 'manual') return `DO IT YOURSELF (${n.item} / ${n.step}): ${n.what}\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE`;
+        if (n.action === 'owner') return `ASK THE USER — yours to do before ${n.step} (${n.item}), all at once:\n${n.actions.map((a) => `  ${a.id}: ${a.do}${a.why ? ` — ${a.why}` : ''}`).join('\n')}\nafter each: facet flow did <id> ${at} --by <name>`;
         if (n.action === 'judge') return `JUDGE (${n.item} / ${n.step}): facet flow judge ${at}\nno agent: the tool re-runs the red check and the project's checks and records the verdict itself`;
         if (n.action === 'gates') return `CALL IN PARALLEL (${n.item} / ${n.step}): ${n.agents.join(', ')} — save each report to the item folder\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE|BLOCKED --for <agent that must fix>`;
         if (n.action === 'resume') {
@@ -596,9 +597,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const steps = (fixMode ? fixSteps(flowDef, { gates: fixGates }) : stepsOf(flowDef, { route, gates, locked: (known.locked ?? []).map((agent) => ({ agent })), skip: known.skip ?? [] })).map(({ id, agent, mode, phase, gates: g, agents, manual, verdict, bookkeeping, auto }) => ({ id, agent, mode, phase, gates: g, agents, manual, verdict, bookkeeping, auto }));
             const base = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || undefined;
             const withheld = drawWithholding(item, steps);
-            say({ kind: 'item.open', item, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
+            // what only the person can do in this item, declared by the project (facet.json "owner"): said now, asked when due (field report 26)
+            const onRoute = new Set([...steps.map((s) => s.id), 'close']);
+            const ownerActions = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why }));
+            say({ kind: 'item.open', item, owner: ownerActions.length ? ownerActions : undefined, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
             if (withheld) console.log(`this item goes without ${withheld.ref} (seeded draw, p=${withheld.p}); its backstop is enforced by the policy — nothing is announced to the agents`);
-            console.log(`${item} opened with ${steps.length} steps: ${steps.map((s) => s.id).join(' → ')}\n\n${describe(upcoming(item))}`);
+            const yours = [...ownerActions.map((a) => `before ${a.before}: ${a.do}`), ...steps.filter((s) => s.manual).map((s) => `${s.id}: ${s.manual}`)];
+            console.log(`${item} opened with ${steps.length} steps: ${steps.map((s) => s.id).join(' → ')}${yours.length ? `\nwhat this item will need from you, asked when due:\n${yours.map((y) => `  · ${y}`).join('\n')}` : ''}\n\n${describe(upcoming(item))}`);
         },
         next() {
             const item = theItem(false);
@@ -681,7 +686,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 if (g.length && !flag('force')) refused.push(`${stepId} is not done as declared\n${g.map((p) => `  ✗ ${p.kind} ${p.what} — ${p.fix}`).join('\n')}`);
             }
             if (refused.length) fail(`${refused.join('\n\n')}\n\nflow end: the step is not DONE. Give all of these lines to ${step.agent ?? 'the step'} at once and end the step again (or --force --reason "…", recorded and shown by facet assure and facet trust).`, 1);
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens: opt('tokens') ? Number(opt('tokens')) : undefined, for: opt('for'), question: opt('question'), forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined });
+            // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is kept beside it
+            const hq = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens: opt('tokens') ? Number(opt('tokens')) : undefined, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined });
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
         },
         async verdict() {
@@ -746,6 +753,18 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const verdict = fixes.length ? 'REWORK' : 'PASS';
             say({ kind: 'verdict', item, verdict, fixes, scores: {}, by: 'facet' });
             console.log(`${item}: ${verdict}${fixes.length ? ` — back to ${fixes.map((f) => `${f.agent} (${f.mode})`).join(', ')}` : ''}\n\n${describe(upcoming(item))}`);
+        },
+        /** did <owner action id> --by NAME [--note]: a thing only the person could do, done (field report 26). */
+        did() {
+            const item = theItem();
+            const id = positional[1];
+            const state = itemState(events(), item);
+            const a = state?.owner.find((x) => x.id === id);
+            if (!a) fail(`flow did: no action "${id}" of the person in ${item} (${state?.owner.map((x) => x.id).join(', ') || 'none declared'})`);
+            const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
+            if (!opt('by') || agents.has(opt('by'))) fail('flow did: --by names the person who did it — not an agent');
+            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: opt('note') });
+            console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
         },
         answer() {
             const item = theItem();
