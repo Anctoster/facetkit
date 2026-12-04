@@ -224,6 +224,16 @@ facet canary reveal --guard proof-inspector --caught yes             # …and re
 
 A guard that has never been shown a planted defect has an unknown catch rate, and `facet trust` says so.
 
+## Territories (0.9)
+
+With an ownership manifest (`owners` in facet.json, a territories file, or `owners.json`) and `"govern": { "territory": "enforce" }`, a working step (design, red, spec, probe, build, ops) does not end DONE while it changed a file of another agent's, or a file nobody owns. Shared files are fine, and the item's own folder — its handoffs — always belongs to the agent writing them. A person allows more with a pattern, read as the manifest reads patterns:
+
+```bash
+facet approve territory:slice-builder:acceptance/lib/** --item P12 --by ann
+```
+
+The approval holds for the item, across restarts. `flow end` names every problem of the step in one answer — the handoff, the criteria, the territory and the gates — so the agent fixes them in one round.
+
 ## A fix: the short route (0.9)
 
 A defect with a known complaint does not need a map, a design, a specification review, a mutation agent and an inspector. In December's field report five such fixes cost more than ten features: most of the time went to steps and stops, not to the change.
