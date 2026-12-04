@@ -31,7 +31,7 @@ import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDec
 import { ADAPT, adapt, adaptationFor, adaptationsOf, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
 import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
-import { blocking, checkHandoff, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
+import { blocking, changedSinceStart, checkHandoff, dirtyAtStart, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
 import { checkOwners, ownersFromTerritories, renderOwners, resolveOwners } from '../lib/ownership.mjs';
@@ -212,15 +212,22 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
+    /** The files a step of the item changed itself: since its first snapshot when one was taken, else the uncommitted files not as they were at its first start; null outside git. */
+    const ownSince = (item, stepId, mine = ofItem(events(), item)) => {
+        const base = firstSnapshotRef(CWD, { item, step: stepId }) ?? snapshotRef(CWD, { item, step: stepId });
+        if (base) return { base, files: changedSince(CWD, base) };
+        const first = mine.find((e) => e.kind === 'step.start' && e.step === stepId);
+        return { base: null, files: first?.dirty ? changedSinceStart(CWD, first.dirty) : workingChanges(CWD), marked: !!first?.dirty };
+    };
     /** H2/H4: what a product-changing step (build, ops) of the item changed itself, and which of it holds checks; null for other steps or outside git. */
     const ownChanges = (item, stepId, mine = ofItem(events(), item)) => {
         if (!['build', 'ops'].includes(stepId) || spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status !== 0) return null;
         const tname = TEMPLATE_OF[stepId];
         // since the step first started in the item when snapshots are taken (eval.snapshot), else the working changes no other handoff of the item lists
-        const base = firstSnapshotRef(CWD, { item, step: stepId }) ?? snapshotRef(CWD, { item, step: stepId });
+        const { base, files, marked } = ownSince(item, stepId, mine);
         const others = fs.existsSync(path.join(work, item)) ? fs.readdirSync(path.join(work, item)).filter((f) => f.endsWith('.md') && f !== `${tname}.md`).flatMap((f) => listedFiles(fs.readFileSync(path.join(work, item, f), 'utf-8'))) : [];
-        const mineOnly = (files) => files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)) && (base || !others.some((o) => f === o || f.endsWith(o))));
-        const changed = mineOnly(base ? changedSince(CWD, base) : workingChanges(CWD));
+        const mineOnly = (fs_) => fs_.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)) && (base || marked || !others.some((o) => f === o || f.endsWith(o))));
+        const changed = mineOnly(files);
         return { base, changed, checks: checkFileChanges(changed, govern.checkFiles ?? CHECK_FILES) };
     };
     const gatesFor = (item, stepId, step) => {
@@ -540,7 +547,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (n.step !== stepId && !flag('force')) fail(`flow start: the next step of ${item} is "${n.step ?? n.action}", not "${stepId}". Steps are not skipped; --force records an exception.`);
             const { model } = n.step === stepId && n.model ? n : pickModel(step, state);
             const rules = rulesFor(step, item);
-            say({ kind: 'step.start', item, step: stepId, agent: step.agent, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined });
+            // what was already uncommitted at the step's first start is not its own change (H2, H4, the handoff's "Files changed")
+            const watched = ['red', 'spec', 'probe', 'build', 'ops'].includes(stepId) && !ofItem(events(), item).some((e) => e.kind === 'step.start' && e.step === stepId) && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status === 0;
+            const dirty = watched ? dirtyAtStart(CWD) : undefined;
+            say({ kind: 'step.start', item, step: stepId, agent: step.agent, dirty: dirty && Object.keys(dirty).length <= 5000 ? dirty : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined });
             if (rules.file) console.log(`rules for this step (give the agent this file instead of its usual one): ${path.relative(CWD, rules.file)}`);
             if (rules.model) console.log(`model for this step, set by an experiment: ${rules.model} — call the agent on it`);
             const wanted = project.eval?.snapshot ?? [];
@@ -573,9 +583,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 const tpl = findTemplate([project.templates && path.resolve(CWD, project.templates), path.join(CWD, '.facet', 'templates'), KIT && path.join(KIT, 'templates')], tname);
                 if (tpl && fs.existsSync(hfile)) {
                     // files the step may not have listed: only for steps that change the product
-                    // with a snapshot of the step's first start (eval.snapshot), only what changed since then is this step's — not what an earlier step left uncommitted
-                    const since = ['build', 'ops', 'red', 'spec', 'probe'].includes(stepId) ? firstSnapshotRef(CWD, { item, step: stepId }) ?? snapshotRef(CWD, { item, step: stepId }) : null;
-                    const all = ['build', 'ops', 'red', 'spec', 'probe'].includes(stepId) ? (since ? changedSince(CWD, since) : workingChanges(CWD)).filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal))) : null;
+                    // only what changed since the step's first start is this step's — not what an earlier step left uncommitted
+                    const all = ['build', 'ops', 'red', 'spec', 'probe'].includes(stepId) ? ownSince(item, stepId).files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal))) : null;
                     // files another handoff of this item lists, or that the ownership manifest gives to another agent, are not this step's to list
                     const others = fs.readdirSync(path.join(work, item)).filter((f) => f.endsWith('.md') && f !== `${tname}.md`).flatMap((f) => listedFiles(fs.readFileSync(path.join(work, item, f), 'utf-8')));
                     const manifest = project.owners ?? (project.territories ? ownersFromTerritories(readJson(path.resolve(CWD, project.territories), {})) : readJson(path.resolve(CWD, 'owners.json'), null));

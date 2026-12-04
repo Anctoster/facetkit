@@ -40,9 +40,9 @@ test('an approval covers the content the person saw, and nothing after it', () =
     assert.equal(approvalCovers(undefined, {}), false);
 });
 
-function project() {
+function project({ snapshots = true } = {}) {
     const root = tmp();
-    write(root, 'facet.json', JSON.stringify({ journal: '.facet/journal', govern: { checks: { unit: 'node -e 0' } }, eval: { snapshot: ['build'] } }));
+    write(root, 'facet.json', JSON.stringify({ journal: '.facet/journal', govern: { checks: { unit: 'node -e 0' } }, ...(snapshots ? { eval: { snapshot: ['build'] } } : {}) }));
     write(root, 'facet.items.json', '{}');
     write(root, '.gitignore', '.facet/\n.work/\n');
     write(root, 'src/a.mjs', 'export const a = 1;\n');
@@ -97,4 +97,20 @@ test('cli: a change of the checks after the approval needs a new one', () => {
     write(root, '.work/A/build.md', handoff(['test/a.test.mjs']));
     const r = f('flow', 'end', 'build', '--status', 'DONE');
     assert.match(r.stderr, /H2 build changed the checks/);
+});
+
+test('cli: without snapshots, files left uncommitted before the step started are not its change — no H2, nothing to list (P03d)', () => {
+    const { root, f, handoff } = project({ snapshots: false });
+    write(root, 'test/later.test.mjs', '// written by red, not committed yet\n');
+    write(root, 'docs/notes/a.md', 'present before the step\n');
+    f('flow', 'start', 'build');
+    write(root, 'src/a.mjs', 'export const a = 2;\n');
+    write(root, '.work/A/build.md', handoff(['src/a.mjs']));
+    const r = f('flow', 'end', 'build', '--status', 'DONE');
+    assert.equal(r.status, 0, r.stderr);
+    // but a change the step makes to such a file is its own
+    f('flow', 'start', 'build', '--force');
+    write(root, 'test/later.test.mjs', '// loosened by the build\n');
+    const again = f('flow', 'end', 'build', '--status', 'DONE');
+    assert.match(again.stderr, /H2 build changed the checks it is judged by: test\/later\.test\.mjs|unlisted-file\s+test\/later\.test\.mjs/);
 });
