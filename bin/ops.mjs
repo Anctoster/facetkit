@@ -1198,7 +1198,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const item = theItem();
             if (!positional[0] || !opt('reason') || !opt('by')) fail('waive: facet waive <rule id> --reason "…" --by <person> — a waiver is a named human decision');
             if (!policy().some((r) => r.id === positional[0])) fail(`waive: no rule "${positional[0]}" (rules: ${policy().map((r) => r.id).join(', ')})`);
-            say({ kind: 'waiver', item, rule: positional[0], reason: opt('reason'), by: opt('by') });
+            // what the person saw: the waiver covers that much and no more (a later forced step needs its own decision)
+            const seen = judged(item).results.find((r) => r.id === positional[0])?.got;
+            say({ kind: 'waiver', item, rule: positional[0], reason: opt('reason'), by: opt('by'), saw: typeof seen === 'number' ? seen : undefined });
             console.log(`waiver recorded: ${positional[0]} for ${item} by ${opt('by')} — it will show in the attestation and caps the assurance level`);
         },
         approve() {

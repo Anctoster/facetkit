@@ -1,0 +1,2 @@
+### Fixed
+- **A waiver covers the failure a person saw, not every later one.** One waiver of a rule covered each later failure of it in the item: a forced step taken after the waiver, by anyone, was covered too. `facet waive` now records what the person saw (`saw`, the rule's number at that moment); when the number grows past it, the rule is not met again and `facet assure` says the waiver no longer covers it. Waivers recorded before keep their meaning.
