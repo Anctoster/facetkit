@@ -9,6 +9,10 @@ load = lambda name: json.load(open(os.path.join(SCRIPTS, name), encoding="utf-8"
 sys.path.insert(0, SCRIPTS)
 import receipt
 import re
+import tempfile as _tempfile
+# FacetKit 0.9: the engines count their commands in the user's data folder; the tests count in their own
+os.environ.setdefault("FACETKIT_DATA", _tempfile.mkdtemp(prefix="facetkit-data-"))
+os.environ.pop("CI", None)
 
 
 def stamped(results, name="model_audit.py"):
@@ -649,6 +653,19 @@ class Flow(unittest.TestCase):
         finally:
             eng.WATCH_SILENT_MIN = 30
         self.assertEqual(sum(1 for e in j.events() if e["type"] == "stall"), 1)
+
+    def test_the_engine_counts_its_commands_by_name_and_day_only(self):
+        """FacetKit 0.9, plan 3.5: the same place and format as the core's count; no item, no argument."""
+        root, f = self.flow()
+        f("open", "SECRET-7", "--route", "revise", ok=True)
+        f("status", ok=True)
+        usage = os.path.join(os.environ["FACETKIT_DATA"], "usage")
+        mine = [os.path.join(usage, n) for n in os.listdir(usage)]
+        text = "".join(open(p, encoding="utf-8").read() for p in mine)
+        self.assertIn('"cmd": "archflow open"', text)
+        self.assertIn('"cmd": "archflow status"', text)
+        self.assertNotIn("SECRET", text)
+        self.assertNotIn("revise", text)
 
     def test_a_tension_is_recorded_in_the_running_step_and_shown_at_the_close(self):
         root, f = self.flow()
