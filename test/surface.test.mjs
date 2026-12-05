@@ -19,7 +19,8 @@ test('a use is the day and the command; a subcommand only for commands that have
 
 test('the count lives in the user\'s data folder, one file per project, named by a hash — never by the project', () => {
     const linux = usageFile('/work/VIS_Marina', { env: {}, platform: 'linux', home: '/home/ann' });
-    assert.match(linux, /^\/home\/ann\/\.local\/share\/facetkit\/usage\/[0-9a-f]{16}\.jsonl$/);
+    assert.equal(path.dirname(linux), path.join('/home/ann', '.local', 'share', 'facetkit', 'usage'));
+    assert.match(path.basename(linux), /^[0-9a-f]{16}\.jsonl$/);
     assert.doesNotMatch(linux, /VIS/);
     assert.equal(path.dirname(usageFile('/x', { env: { LOCALAPPDATA: 'C:\\Users\\ann\\AppData\\Local' }, platform: 'win32', home: 'C:\\Users\\ann' })), path.join('C:\\Users\\ann\\AppData\\Local', 'facetkit', 'usage'));
     assert.equal(path.dirname(usageFile('/x', { env: { FACETKIT_DATA: '/d' } })), path.join('/d', 'usage'));
