@@ -765,7 +765,7 @@ def count_use(root, cmd, engine):
         base = os.environ.get("FACETKIT_DATA") or (
             os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local"), "facetkit")
             if os.name == "nt" else os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "facetkit"))
-        place = os.path.abspath(root)
+        place = os.path.normcase(os.path.realpath(os.path.abspath(root)))  # as the core: real path, lower case on Windows
         key = hashlib.sha256(place.encode("utf-8")).hexdigest()[:16]
         os.makedirs(os.path.join(base, "usage"), exist_ok=True)
         with open(os.path.join(base, "usage", key + ".jsonl"), "a", encoding="utf-8") as h:
