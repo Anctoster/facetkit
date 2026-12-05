@@ -14,8 +14,11 @@ import { gitInit, tmp, write } from './helpers.mjs';
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'facet.mjs');
 
 test('the transcripts of a folder are where Claude Code keeps them; the agents\' own are under subagents/', () => {
-    assert.equal(transcriptDir('/home/ann/VIS_Marina.web', { home: '/h', env: {} }), path.join('/h', '.claude', 'projects', '-home-ann-VIS-Marina-web'));
-    assert.equal(transcriptDir('/x', { home: '/h', env: { CLAUDE_CONFIG_DIR: '/cfg' } }), path.join('/cfg', 'projects', '-x'));
+    // every character that is not a letter or a digit becomes "-" (on Windows the drive too: C:\x → C--x)
+    const as = (p) => path.resolve(p).replace(/[^A-Za-z0-9]/g, '-');
+    assert.equal(transcriptDir('/home/ann/VIS_Marina.web', { home: '/h', env: {} }), path.join('/h', '.claude', 'projects', as('/home/ann/VIS_Marina.web')));
+    assert.match(as('/home/ann/VIS_Marina.web'), /-home-ann-VIS-Marina-web$/);
+    assert.equal(transcriptDir('/x', { home: '/h', env: { CLAUDE_CONFIG_DIR: '/cfg' } }), path.join('/cfg', 'projects', as('/x')));
     const dir = tmp();
     write(dir, 's1.jsonl', '{}\n');
     write(dir, 's1/subagents/agent-a.jsonl', '{}\n');
