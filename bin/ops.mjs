@@ -1259,7 +1259,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fs.writeFileSync(path.resolve(CWD, opt('out')), `${JSON.stringify(report, null, 2)}\n`);
             }
             if (flag('json')) return void console.log(JSON.stringify(report, null, 2));
-            const line = (name, x) => `${name.padEnd(6)} ${String(x.items).padStart(3)} item(s) · ${x.hoursMedian ?? '—'} h median · ${x.stopsPerItem ?? '—'} stops/item (median ${x.stopsMedian ?? '—'}) · ${x.startsPerItem ?? '—'} step starts/item · first pass ${x.firstPass === null ? '—' : `${Math.round(x.firstPass * 100)} %`} · ${x.stalls} stall(s) · ${x.forcedPerItem ?? '—'} forced/item · ${x.tokensMedian ?? '—'} tokens median`;
+            const line = (name, x) => `${name.padEnd(6)} ${String(x.items).padStart(3)} item(s) · ${x.hoursMedian ?? '—'} h median · ${x.stopsPerItem ?? '—'} stops/item, unplanned median ${x.unplannedMedian ?? '—'}, ${x.manyStopsShare === null ? '—' : `${Math.round(x.manyStopsShare * 100)} %`} with 3+ · ${x.startsPerItem ?? '—'} step starts/item · first pass ${x.firstPass === null ? '—' : `${Math.round(x.firstPass * 100)} %`} · ${x.stalls} stall(s) · ${x.forcedPerItem ?? '—'} forced/item · ${x.tokensMedian ?? '—'} tokens median`;
             console.log([`closed ${m.since ?? 'from the start'} → ${m.until ?? 'now'}`, line('all', m.all), line('fixes', m.fix)].join('\n'));
         },
         /** release check <version> [--report FILE]: the version's release conditions (release-gates.json) against a pilot report (P1). */

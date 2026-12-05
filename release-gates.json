@@ -4,11 +4,42 @@
     "status": "proposed",
     "by": null,
     "conditions": [
-      { "metric": "fix.items", "op": ">=", "value": 3, "why": "the owner's test: at least three real fixes on the short route" },
-      { "metric": "fix.hoursMedian", "op": "<=", "value": 1, "why": "a fix of about ten lines takes at most an hour" },
-      { "metric": "fix.stopsMedian", "op": "<=", "value": 1, "why": "and stops at most once" },
-      { "metric": "all.stopsPerItem", "op": "<", "value": 1, "why": "fewer than one stop per item (December: 5.4)" },
-      { "metric": "all.items", "op": ">=", "value": 10, "why": "enough items to say anything" }
+      {
+        "metric": "fix.items",
+        "op": ">=",
+        "value": 3,
+        "why": "the owner's test: at least three real fixes on the short route"
+      },
+      {
+        "metric": "fix.hoursMedian",
+        "op": "<=",
+        "value": 1,
+        "why": "a fix of about ten lines takes at most an hour"
+      },
+      {
+        "metric": "fix.unplannedMedian",
+        "op": "<=",
+        "value": 1,
+        "why": "and stops unplanned at most once (the question about a [user] criterion is planned, not counted)"
+      },
+      {
+        "metric": "all.items",
+        "op": ">=",
+        "value": 10,
+        "why": "enough items to say anything"
+      },
+      {
+        "metric": "all.unplannedMedian",
+        "op": "<=",
+        "value": 1,
+        "why": "a typical item stops unplanned at most once (December: 5.4 stops per item on average)"
+      },
+      {
+        "metric": "all.manyStopsShare",
+        "op": "<=",
+        "value": 0.2,
+        "why": "at most one item in five stops unplanned three times or more — the tail a median hides"
+      }
     ]
   }
 }

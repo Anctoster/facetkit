@@ -32,6 +32,15 @@ test('pilot metrics come from the journal: hours, stops, first pass, tokens — 
     assert.equal(m.all.stopsPerItem, 2.67);
     assert.equal(m.all.firstPass, 0.67);
     assert.equal(m.fix.tokensMedian, 1000);
+    assert.equal(m.all.manyStopsShare, 0.33, 'P1 stopped six times');
+});
+
+test('the judge\'s question about a [user] criterion is a planned stop, not counted against the item', () => {
+    const s = story();
+    item(s, 'F1', { fix: true, hours: 0.5 });
+    s.say({ kind: 'step.end', item: 'F1', step: 'proof', agent: 'facet', status: 'NEEDS-USER', question: 'only a person can judge C1' });
+    const m = pilotMetrics(s.events);
+    assert.deepEqual([m.fix.stopsPerItem, m.fix.unplannedPerItem], [1, 0]);
 });
 
 test('conditions bind only once a person approves them; a metric the report lacks fails', () => {
