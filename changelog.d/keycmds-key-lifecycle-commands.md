@@ -1,0 +1,2 @@
+### Added
+- **`facet key retire | revoke | rotate`** and **`facet key trust --expires`** (plan 3.1). A key stays in `.facet/trust.json`: retiring it keeps what it signed before; revoking it (with a reason) keeps only journal events a commit held before the revocation; rotating makes a new key for this machine in the old one's role, retires the old one pointing at the new, and moves the old private key to `retired/` so that this machine signs with the new one. `facet key` shows each key's standing; `facet journal` counts signatures that lapsed. A revocation is not undone.
