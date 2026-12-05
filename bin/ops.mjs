@@ -212,6 +212,28 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
+    /**
+     * A forced start or verdict a person took and named (field report 21): `--force --by NAME --reason "…"` is recorded
+     * as that person's waiver of no-forced-steps, covering exactly the forced steps so far — when every earlier one was
+     * already covered. An agent's name is refused; without --by nothing changes: the force counts against the item.
+     */
+    const checkForceBy = () => {
+        const by = opt('by');
+        if (!by || !flag('force')) return;
+        if (new Set(flowDef.steps.map((x) => x.agent).filter(Boolean)).has(by)) fail('--by names the person who decided to force it — not an agent');
+        if (!opt('reason')) fail('--force --by NAME needs --reason "…": the decision is recorded as a waiver');
+    };
+    const forcedByPerson = (item, what) => {
+        const by = opt('by');
+        if (!by || !flag('force')) return;
+        const mine = ofItem(events(), item);
+        const count = mine.filter((e) => (e.kind === 'step.start' || e.kind === 'verdict') && e.forced).length;
+        const last = mine.filter((e) => e.kind === 'waiver' && e.rule === 'no-forced-steps').at(-1);
+        const coveredBefore = count - 1 === 0 || (last && (typeof last.saw !== 'number' || last.saw >= count - 1));
+        if (!coveredBefore) return void console.log(`${count - 1} earlier forced step(s) of ${item} are not waived: this one is not recorded as ${by}'s waiver either — decide on all of them: facet waive no-forced-steps --item ${item} --by ${by} --reason "…"`);
+        say({ kind: 'waiver', item, rule: 'no-forced-steps', reason: `${what}: ${opt('reason')}`, by, saw: count });
+        console.log(`recorded as ${by}'s waiver of no-forced-steps (${count} forced step(s) so far) — it shows in the attestation and caps the assurance level`);
+    };
     /** The ownership manifest: facet.json owners, a territories file, or owners.json; null when there is none. */
     const ownersManifest = () => project.owners ?? (project.territories ? ownersFromTerritories(readJson(path.resolve(CWD, project.territories), {})) : readJson(path.resolve(CWD, 'owners.json'), null));
     /** The files a step of the item changed itself: since its first snapshot when one was taken, else the uncommitted files not as they were at its first start; null outside git. */
@@ -623,7 +645,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // what was already uncommitted at the step's first start is not its own change (H2, H4, the handoff's "Files changed")
             const watched = ['red', 'spec', 'probe', 'build', 'ops'].includes(stepId) && !ofItem(events(), item).some((e) => e.kind === 'step.start' && e.step === stepId) && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status === 0;
             const dirty = watched ? dirtyAtStart(CWD) : undefined;
+            checkForceBy();
             say({ kind: 'step.start', item, step: stepId, agent: step.agent, dirty: dirty && Object.keys(dirty).length <= 5000 ? dirty : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined });
+            if (n.step !== stepId) forcedByPerson(item, `${stepId} started out of turn`);
             if (rules.file) console.log(`rules for this step (give the agent this file instead of its usual one): ${path.relative(CWD, rules.file)}`);
             if (rules.model) console.log(`model for this step, set by an experiment: ${rules.model} — call the agent on it`);
             const wanted = project.eval?.snapshot ?? [];
@@ -711,7 +735,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 if (h1.length) fail(`flow verdict: PASS rests on OKs without a valid receipt\n${h1.map((p) => `  ✗ ${p.kind} ${p.what} — ${p.fix}`).join('\n')}`);
             }
             const judging = itemState(events(), item)?.steps.filter((s) => s.verdict && s.status === 'done').at(-1)?.id ?? null;
+            checkForceBy();
             say({ kind: 'verdict', item, verdict, fixes, scores, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined });
+            if (blocker && flag('force')) forcedByPerson(item, `verdict ${verdict} before the steps were done`);
             // every return names the criteria it is about, and each gets its source step (plan 2.8)
             if (verdict === 'REWORK') for (const id of list(opt('criterion'))) {
                 const o = await traceOrigin(item, id, { from: 'return', foundAt: judging });
