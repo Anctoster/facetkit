@@ -52,6 +52,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const left = readFragments(ROOT);
     if (left.length) problems.push(`changelog.d/ still holds ${left.length} fragment(s) (${left.map((f) => f.file).slice(0, 4).join(', ')}) — run: npm run release:prepare ${tag.replace(/^v/, '')}`);
     problems.push(...fragmentProblems(left));
+    // P1: a version leaves only when its field data says so — the conditions a person approved, against the pilot report
+    const { checkGates, renderGates } = await import('../lib/pilot.mjs');
+    const gates = fs.existsSync(path.join(ROOT, 'release-gates.json')) ? JSON.parse(fs.readFileSync(path.join(ROOT, 'release-gates.json'), 'utf-8')) : {};
+    const reportFile = path.join(ROOT, 'pilots', `${tag.replace(/^v/, '')}.json`);
+    const gated = checkGates(gates, tag.replace(/^v/, ''), fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf-8')) : null);
+    if (gated.gated) console.log(renderGates(tag.replace(/^v/, ''), gated));
+    if (!gated.ok) problems.push(`the release conditions of ${tag} are not met (release-gates.json against pilots/${tag.replace(/^v/, '')}.json)`);
     if (problems.length) {
         for (const p of problems) console.error(`release-check: ${p}`);
         process.exit(1);
