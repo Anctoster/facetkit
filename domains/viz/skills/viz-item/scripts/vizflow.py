@@ -708,6 +708,54 @@ def cmd_next(j, routes, a):
         print("  must be reproduced in this run: " + (", ".join(required_checks(j, s)) or "the criteria of the brief"))
 
 
+def watch(j, root, s, now=None):
+    """FacetKit 0.9, the watch over a running step: activity is a journal event of the item since the step
+    started, or a file written in work/<ITEM>; the operator's note after each batch is one of them. A render,
+    an Archicad command or a Bimdots sync that hangs leaves neither. Returns None, or (minutes, text) when stalled."""
+    if not s or not s.get("running"):
+        return None
+    now = now if now is not None else time.time()
+    times = []
+    for e in j.events():
+        if e.get("item") != s["item"] or e["n"] < s["since"] or e["type"] == "stall":
+            continue
+        if isinstance(e.get("at"), (int, float)):
+            times.append(float(e["at"]))
+        else:
+            try:
+                times.append(time.mktime(time.strptime(e["ts"], "%Y-%m-%dT%H:%M:%S")))
+            except (KeyError, ValueError):
+                pass
+    if not times:
+        return None
+    start = min(times)
+    for base, _dirs, files in os.walk(os.path.join(root, "work", s["item"])):
+        for f in files:
+            try:
+                t = os.path.getmtime(os.path.join(base, f))
+            except OSError:
+                continue
+            if t >= start:
+                times.append(t)
+    silent = (now - max(times)) / 60.0
+    if silent < WATCH_SILENT_MIN:
+        return None
+    return silent, ("STALLED: step %s - no journal event and no file written in work/%s for %d min. Look at the process "
+                    "(render, Archicad, Bimdots); if it hangs, stop it and end the step BLOCKED: %s end %s --status BLOCKED --note \"<what hung>\"" %
+                    (s["running"], s["item"], silent, "vizflow.py", s["running"]))
+
+
+def stalled_once(j, root, s):
+    """Prints the watch's verdict and records a stall once per run of the step (the pilot counts the stalls nobody saw)."""
+    w = watch(j, root, s)
+    if not w:
+        return False
+    print(w[1])
+    if not any(e["type"] == "stall" and e.get("item") == s["item"] and e["n"] > s["since"] for e in j.events()):
+        j.add("stall", item=s["item"], step=s["running"], silent_min=int(w[0]))
+    return True
+
+
 def need(j, routes):
     s = state(j, routes)
     if s is None:
@@ -1123,6 +1171,7 @@ BUILTIN_MODES = ("pack", "preview", "render")  # modes whose tool ships with the
 CHECK_FILES = ["project.json", "domain.json", "routes.json"]
 CHECK_KEYS_IGNORED = {"project.json": ["scripts"]}  # a proposed procedure path is not a check: the registry by hash guards what runs
 PLACEHOLDERS = []
+WATCH_SILENT_MIN = 30  # FacetKit 0.9: minutes without a journal event or a file written before a running step is called stalled (pilot value)
 # A domain file next to this script replaces the routes, the checks and the project template:
 # the same journal engine serves any kind of work whose result can be checked.
 _DOMAIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "domain.json")
@@ -1136,6 +1185,7 @@ if os.path.exists(_DOMAIN):
     CHECK_FILES = _d.get("checkFiles", CHECK_FILES)
     CHECK_KEYS_IGNORED = _d.get("checkKeysIgnored", CHECK_KEYS_IGNORED)
     PLACEHOLDERS = _d.get("placeholders", PLACEHOLDERS)
+    WATCH_SILENT_MIN = (_d.get("watch") or {}).get("silent_min", WATCH_SILENT_MIN)
 
 
 def main():
@@ -1146,7 +1196,7 @@ def main():
     p = sub.add_parser("open"); p.add_argument("item"); p.add_argument("--route"); p.add_argument("--title", default=""); p.add_argument("--force", metavar="REASON")
     p.add_argument("--origin", metavar="ITEM", help="the closed item whose remark this one answers")
     sub.add_parser("verify").add_argument("--anchor")
-    for name in ("next", "status", "ledger", "close", "quality"):
+    for name in ("next", "status", "watch", "ledger", "close", "quality"):
         sub.add_parser(name)
     p = sub.add_parser("plan"); p.add_argument("kind", nargs="?"); p.add_argument("--prefix", default="N1")
     p = sub.add_parser("brief"); p.add_argument("action", choices=["new", "check", "approve"]); p.add_argument("--by"); p.add_argument("--file")
@@ -1348,6 +1398,15 @@ def main():
             die("no open item; %d events in the journal" % len(j.events()), 0)
         print("item %s (%s) route %s | pending: %s | running: %s | rework %d | passed %s" %
               (s["item"], s["title"], s["route"], ",".join(s["pending"]) or "-", s["running"] or "-", s["rework"], s["passed"]))
+        stalled_once(j, a.root, s)
+    elif a.cmd == "watch":
+        s = state(j, routes)
+        if s is None or not s["running"]:
+            print("no step running")
+        elif stalled_once(j, a.root, s):
+            sys.exit(3)
+        else:
+            print("step %s: active" % s["running"])
     elif a.cmd == "ledger":
         cmd_ledger(j, routes, a)
     elif a.cmd == "start":

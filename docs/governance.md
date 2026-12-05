@@ -262,6 +262,16 @@ facet surface [--days 90] [--json]
 
 - **Commands**: each call is counted as its name (and the subcommand of `flow`, `proof`, `cost`, …) and the day — no arguments, no item, no path. The count lives in the user's data folder — `%LOCALAPPDATA%\facetkit\usage\` on Windows, `~/.local/share/facetkit/usage/` elsewhere (`FACETKIT_DATA` names another) — one file per project, named by a hash of its place (the git common folder, so every worktree counts together; the folder itself without git, as the domains' are). Never in a working tree, a change set or a commit; it survives a new clone; in CI nothing is counted; `"usage": false` turns it off. It is not evidence: unsigned, never read by a gate. Nothing is sent anywhere — `facet surface --json` is a file a person may pass on. Commands never called are listed: candidates for "experimental" in the README, removed only in 2.5 (P3).
 - **Agents**: for each role and phase of the loadouts, the words of the definition and of the composed rules, and how many of those words are in rules the record calls ignored or without effect (the diagnosis of `facet skills`). A weak rule is changed by a person after a trial (plan 3.6), not removed here.
+## The watch over a running step (0.9)
+
+A step is watched by what it does, not by what its agent says: a journal event of the item, a command started or finished (`facet run` and `facet check` write both to the item's ledger), a file the step changed. A command inside its time limit whose process is alive counts as activity for as long as it runs. Thirty minutes of nothing turns the step red:
+
+```
+✗ STALLED build (slice-builder): no command, event or file change for 47 min — "npm run accept" started and never finished, its process is gone
+⚠ LONG    build (slice-builder): open 41 min, 4.1× the usual 10 min of this step
+```
+
+`facet flow status` shows it; `facet flow watch` checks every open item and exits 3 on a stall — `facet flow watch --every 10` in a terminal beside the work, or on a schedule. A stall is recorded once per run of the step (`step.stall`) and shown among the board's anomalies, so a report counts the stalls nobody noticed. Thresholds are pilot values: `"watch": { "silentMin": 30, "factor": 3, "minSamples": 5 }`; "long" needs that many closed runs of the step for its usual time.
 
 ## What only the person can do (0.9)
 

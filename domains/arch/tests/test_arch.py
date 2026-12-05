@@ -618,6 +618,38 @@ class Flow(unittest.TestCase):
         f("end", "proof", "--status", "DONE", ok=True)
         f("verdict", "PASS", ok=True)
 
+    def test_the_watch_turns_a_silent_step_red_once_and_a_file_written_is_activity(self):
+        """FacetKit 0.9: a render, an Archicad command or a Bimdots sync that hangs leaves no event and no file."""
+        import importlib, time as _t
+        eng = importlib.import_module("archflow")
+        root, f = self.flow()
+        f("open", "W-1", "--route", "revise", ok=True)
+        f("start", "order", ok=True)
+        self.assertIn("step order: active", f("watch", ok=True))
+        j = eng.Journal(root)
+        with open(os.path.join(root, "routes.json"), encoding="utf-8") as h:
+            routes = json.load(h)
+        s = eng.state(j, routes)
+        later = _t.time() + 45 * 60
+        w = eng.watch(j, root, s, now=later)
+        self.assertIsNotNone(w)
+        self.assertIn("STALLED: step order - no journal event and no file written in work/W-1 for 45 min", w[1])
+        os.makedirs(os.path.join(root, "work", "W-1"), exist_ok=True)
+        out = os.path.join(root, "work", "W-1", "batch-3.json")
+        with open(out, "w") as h:
+            h.write("{}")
+        os.utime(out, (later - 60, later - 60))
+        self.assertIsNone(eng.watch(j, root, s, now=later), "a file written a minute ago is activity")
+        # recorded once, and the record is not activity
+        os.utime(out, (later - 3600, later - 3600))
+        eng.WATCH_SILENT_MIN = 0
+        try:
+            self.assertTrue(eng.stalled_once(j, root, s))
+            self.assertTrue(eng.stalled_once(j, root, s))
+        finally:
+            eng.WATCH_SILENT_MIN = 30
+        self.assertEqual(sum(1 for e in j.events() if e["type"] == "stall"), 1)
+
     def test_a_tension_is_recorded_in_the_running_step_and_shown_at_the_close(self):
         root, f = self.flow()
         f("open", "T-1", "--route", "revise", ok=True)
