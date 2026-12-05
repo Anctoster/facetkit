@@ -10,6 +10,7 @@ import { DEFAULT_FLOW, FIX_BRIEF, fixBriefProblems, fixSteps, itemState, modelFo
 import { buildAtlas, card, findSymbol, hiddenCoupling, hotspots, pathBetween, stats as atlasStats } from '../lib/atlas.mjs';
 import { boardData, renderBoard } from '../lib/board.mjs';
 import { attest, calibration, DEFAULT_POLICY, digestOf, evaluate, gate, renderEvaluation, renderTrust, trust } from '../lib/govern.mjs';
+import { medians, watchStep, WATCH } from '../lib/watch.mjs';
 import { closedItems, epochOf, forceUnlock, holderOf, isSegmented, ofItem, openItems, readJournal, record, repairJournal, setSigner, verifyJournal, writerId } from '../lib/journal.mjs';
 import { benchmarkReport, regressions, renderBenchmark, reportProblems, runBenchmark, trend } from '../lib/benchmark.mjs';
 import { analyse, assertAblatable, assign, loadExperiments, newExperiment, renderAnalysis, saveExperiment, unitOf } from '../lib/experiments.mjs';
@@ -114,7 +115,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (!item && required) fail(open.length ? `several items are open (${open.join(', ')}): pass --item` : 'no open item: facet plan next, then facet flow open ITEM', 2);
         return item;
     };
-    const ledgerOf = (item) => readLedger(path.join(work, item, 'ledger.jsonl'));
+    // runs and reads; the `start` of a command in progress is the watch's (lib/watch.mjs), not a run
+    const ledgerOf = (item) => readLedger(path.join(work, item, 'ledger.jsonl')).filter((e) => e.kind !== 'start');
     const usageFiles = () => (isSegmented(journal) && fs.existsSync(journal) ? fs.readdirSync(journal).filter((f) => f.endsWith('.usage')).map((f) => path.join(journal, f)) : fs.existsSync(usageFile) ? [usageFile] : []);
     const usage = () => usageFiles().flatMap((f) => fs.readFileSync(f, 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     const ownUsage = () => (fs.existsSync(usageFile) ? fs.readFileSync(usageFile, 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -212,6 +214,27 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
+    /** The watch over the running steps of an item: what each does, measured, not reported; a stall is recorded once per run of the step. */
+    const watchOf = (item, { record: rec = true } = {}) => {
+        const all = events();
+        const state = itemState(all, item);
+        if (!state) return [];
+        const mine = ofItem(all, item);
+        const usual = medians(closedItems(all).map((i) => itemState(all, i)).filter(Boolean));
+        const limits = { ...WATCH, ...(project.watch ?? {}) };
+        const ledger = readLedger(path.join(work, item, 'ledger.jsonl'));
+        return state.steps.filter((s) => s.status === 'running').map((s) => {
+            let files = [];
+            try {
+                files = (['red', 'spec', 'probe', 'build', 'ops'].includes(s.id) ? ownSince(item, s.id, mine).files : []).map((f) => fs.statSync(path.join(CWD, f), { throwIfNoEntry: false })?.mtimeMs).filter(Boolean);
+            } catch { /* outside git */ }
+            const w = watchStep(s, { events: mine, ledger, fileTimes: files, median: usual[s.id] ?? null, limits });
+            const since = mine.map((e) => e.kind === 'step.start' && e.step === s.id).lastIndexOf(true);
+            if (rec && w?.state === 'stalled' && !mine.slice(since).some((e) => e.kind === 'step.stall' && e.step === s.id)) say({ kind: 'step.stall', item, step: s.id, agent: s.agent, silentMin: Math.round(w.silentMin) });
+            return { step: s, watch: w };
+        });
+    };
+    const watchLines = (rows) => rows.filter((r) => r.watch && r.watch.state !== 'ok').map((r) => `  ${r.watch.state === 'stalled' ? '✗ STALLED' : '⚠ LONG'} ${r.step.id} (${r.step.agent ?? 'you'}): ${r.watch.why}`);
     /** The ownership manifest: facet.json owners, a territories file, or owners.json; null when there is none. */
     const ownersManifest = () => project.owners ?? (project.territories ? ownersFromTerritories(readJson(path.resolve(CWD, project.territories), {})) : readJson(path.resolve(CWD, 'owners.json'), null));
     /** The files a step of the item changed itself: since its first snapshot when one was taken, else the uncommitted files not as they were at its first start; null outside git. */
@@ -818,7 +841,31 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!item) return void console.log(`no open item${me ? ` held by ${me}` : ''} · ${openItems(events()).length} open in all · ${closedItems(events()).length} closed`);
             const state = itemState(events(), item);
             const ad = adaptationsOf(events(), item);
-            console.log(`${item} · tier ${state.tier} · rework cycles ${state.cycles}${state.verdict ? ` · last verdict ${state.verdict}` : ''}\n${statusLines(state).join('\n')}${ad.length ? `\nadapted while it ran:\n${renderAdaptations(ad)}` : ''}`);
+            const watched = watchOf(item);
+            const flags = watchLines(watched);
+            const running = watched.filter((r) => r.watch?.state === 'ok' && r.watch.running).map((r) => `  ▶ ${r.step.id}: ${r.watch.why}`);
+            console.log(`${item} · tier ${state.tier} · rework cycles ${state.cycles}${state.verdict ? ` · last verdict ${state.verdict}` : ''}\n${statusLines(state).join('\n')}${[...running, ...flags].length ? `\n${[...running, ...flags].join('\n')}` : ''}${ad.length ? `\nadapted while it ran:\n${renderAdaptations(ad)}` : ''}`);
+        },
+        /** watch [--every MIN]: every open item's running steps, measured; exit 3 when one has stalled. With --every, again and again (a terminal beside the work, or a schedule). */
+        async watch() {
+            const once = () => {
+                const items = openItems(events());
+                const rows = items.flatMap((i) => watchOf(i).map((r) => ({ item: i, ...r })));
+                const stalled = rows.filter((r) => r.watch?.state === 'stalled');
+                const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+                if (!rows.length) console.log(`${stamp} · ${items.length} open item(s), no step running`);
+                for (const r of rows) console.log(`${stamp} · ${r.item} / ${r.step.id} (${r.step.agent ?? 'you'}): ${r.watch.state === 'stalled' ? '✗ STALLED' : r.watch.state === 'long' ? '⚠ LONG' : '✓'} — ${r.watch.why}`);
+                return stalled.length;
+            };
+            const every = Number(opt('every', 0));
+            if (!every) {
+                if (once()) process.exitCode = 3;
+                return;
+            }
+            for (;;) {
+                once();
+                await new Promise((r) => setTimeout(r, every * 60000));
+            }
         },
         resume() {
             const item = theItem();
