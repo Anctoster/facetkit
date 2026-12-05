@@ -832,7 +832,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (blocker.length) fail(`flow judge: steps not done yet: ${blocker.map((s) => `${s.id} (${s.status})`).join(', ')}`);
             const mine = ofItem(events(), item);
             // what only a person can judge is asked first, before any long check runs, and once
-            const userCriteria = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => /^\[(user|look)\]$/.test(String(c.check ?? '').trim()));
+            const userCriteria = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => parseCheck(c.check)?.user);
             const granted = new Set(mine.filter((e) => e.kind === 'approval' && e.by).map((e) => e.what));
             const toConfirm = userCriteria.filter((c) => !granted.has(`criterion:${c.id}`));
             say({ kind: 'step.start', item, step: step.id, agent: 'facet', mode: 'JUDGE' });
@@ -900,6 +900,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const base = ofItem(ev, item).find((e) => e.kind === 'item.open')?.base;
             const commits = base ? (spawnSync('git', ['rev-list', '--abbrev-commit', `${base}..HEAD`], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean) : [];
             say({ kind: 'item.close', item, commit: opt('commit') ?? commits[0], commits, level: verdictOnItem.level });
+            const proxied = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => String(c.proxy ?? '').trim());
+            if (proxied.length) console.log(`checked by proxy — the tools measured something else than what was seen:\n${proxied.map((c) => `  ${c.id}: ${c.text} — measured: ${c.proxy}`).join('\n')}`);
             // what the agents noticed beyond the task, for the person who closes it (plan 2.12)
             const noticedHere = tensionsOf(events(), item);
             if (noticedHere.length) console.log(`${item}: ${noticedHere.length} tension(s) recorded by the agents — read them:\n${renderTensions(noticedHere)}`);
