@@ -18,7 +18,7 @@ test('run returns a short digest and keeps the full output in a log', async () =
     assert.match(r.text, /Error: boom at step 7/);
     assert.ok(r.text.split('\n').length < 20, 'digest stays small');
     assert.equal(fs.readFileSync(r.log, 'utf-8').split('\n').filter(Boolean).length, 501);
-    const [entry] = readLedger(ledger);
+    const entry = readLedger(ledger).find((e) => e.kind === 'run');
     assert.equal(entry.exit, 2);
     assert.ok(entry.saved > entry.tokens, 'most of the output stayed out of the context');
 });

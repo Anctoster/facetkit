@@ -1,0 +1,2 @@
+### Added
+- **The watch in the domain engines** (arch-flow 0.3.7, viz-flow 0.4.7). `archflow.py status` and `vizflow.py status` say `STALLED` when a running step has left no journal event and written no file in `work/<ITEM>` for 30 minutes — a render, an Archicad command or a Bimdots sync that hangs — and record it once (`stall`, imported as the core's `step.stall`). `archflow.py watch` / `vizflow.py watch` exit 3 on a stall. Threshold: `watch.silent_min` in domain.json.

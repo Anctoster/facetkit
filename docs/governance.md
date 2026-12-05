@@ -252,6 +252,17 @@ facet evidence import accept --log full.log --exit 0 --by ann --note "idle machi
 
 It is refused for another commit than the working tree's, for uncommitted changes to tracked files, and for an agent's name. It is recorded with the receipt of the registered command and the hash of the log (kept in the item's folder), as isolation `declared:<name>` — a person's statement, not an independent witness.
 
+## The watch over a running step (0.9)
+
+A step is watched by what it does, not by what its agent says: a journal event of the item, a command started or finished (`facet run` and `facet check` write both to the item's ledger), a file the step changed. A command inside its time limit whose process is alive counts as activity for as long as it runs. Thirty minutes of nothing turns the step red:
+
+```
+✗ STALLED build (slice-builder): no command, event or file change for 47 min — "npm run accept" started and never finished, its process is gone
+⚠ LONG    build (slice-builder): open 41 min, 4.1× the usual 10 min of this step
+```
+
+`facet flow status` shows it; `facet flow watch` checks every open item and exits 3 on a stall — `facet flow watch --every 10` in a terminal beside the work, or on a schedule. A stall is recorded once per run of the step (`step.stall`) and shown among the board's anomalies, so a report counts the stalls nobody noticed. Thresholds are pilot values: `"watch": { "silentMin": 30, "factor": 3, "minSamples": 5 }`; "long" needs that many closed runs of the step for its usual time.
+
 ## What only the person can do (0.9)
 
 Some actions are the person's by design — writing a baseline, raising a limit, a commit. Declared in facet.json, they are listed when the item opens and asked when they fall due, all at once, before the step that needs them — not discovered when an agent stops:
