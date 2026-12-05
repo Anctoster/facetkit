@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { attribute, costReport, fold, parseTranscript, renderCost, totalTokens } from '../lib/cost.mjs';
+import { attribute, costReport, fold, parseTranscript, renderCost, totalTokens, transcriptDir, transcriptFiles } from '../lib/cost.mjs';
 import { compareModels, judge, matrix, observations, renderMatrix, replaySetup, snapshot } from '../lib/evalx.mjs';
 import { DEFAULT_FLOW, FIX_BRIEF, fixBriefProblems, fixSteps, itemState, modelFor, next, resumeCard, statusLines, verdictBlocker } from '../lib/flow.mjs';
 import { buildAtlas, card, findSymbol, hiddenCoupling, hotspots, pathBetween, stats as atlasStats } from '../lib/atlas.mjs';
@@ -711,7 +711,28 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (refused.length) fail(`${refused.join('\n\n')}\n\nflow end: the step is not DONE. Give all of these lines to ${step.agent ?? 'the step'} at once and end the step again (or --force --reason "…", recorded and shown by facet assure and facet trust).`, 1);
             // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is kept beside it
             const hq = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens: opt('tokens') ? Number(opt('tokens')) : undefined, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined });
+            // the step's tokens from the agents' own transcripts when none were typed (field report 42): every run of the step since it started, summed
+            let tokens = opt('tokens') ? Number(opt('tokens')) : undefined;
+            let tokensFrom = tokens !== undefined ? 'reported' : undefined;
+            if (tokens === undefined && project.cost?.auto !== false && step.agent) {
+                const from = ofItem(events(), item).filter((e) => e.kind === 'step.start' && e.step === stepId).at(-1)?.at;
+                const dir = project.cost?.transcripts ? path.resolve(CWD, project.cost.transcripts) : transcriptDir(CWD);
+                const files = from ? transcriptFiles(dir, { since: Date.parse(from) - 60000, subagents: true }) : [];
+                const runs = files.flatMap((f) => parseTranscript(f)).filter((u) => u.side && u.at >= from);
+                if (runs.length) {
+                    tokens = runs.reduce((n, u) => n + totalTokens(u), 0);
+                    tokensFrom = `transcripts (${runs.length} model calls)`;
+                    let rows = ownUsage();
+                    for (const f of files) {
+                        const source = path.relative(dir, f).split(path.sep).join('/');
+                        rows = [...rows.filter((r) => r.source !== source), ...fold(attribute(parseTranscript(f), events()), source)];
+                    }
+                    fs.mkdirSync(path.dirname(usageFile), { recursive: true });
+                    fs.writeFileSync(usageFile, rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
+                }
+            }
+            if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined });
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
         },
         async verdict() {
@@ -913,11 +934,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         cost() {
             const mode = positional[0];
             if (mode === 'import') {
-                const files = positional.slice(1);
-                if (!files.length) fail('cost import: facet cost import <transcript.jsonl>…');
+                // --auto: the transcripts Claude Code keeps for this folder (field report 42), written in the last --days (30)
+                const dir = project.cost?.transcripts ? path.resolve(CWD, project.cost.transcripts) : transcriptDir(CWD);
+                const files = flag('auto') ? transcriptFiles(dir, { since: Date.now() - Number(opt('days', 30)) * 86400000 }) : positional.slice(1);
+                if (!files.length) fail(flag('auto') ? `cost import --auto: no transcripts in ${dir} (cost.transcripts in facet.json names another folder)` : 'cost import: facet cost import <transcript.jsonl>… | --auto [--days N]');
                 let rows = ownUsage();
                 for (const f of files) {
-                    const source = path.basename(f);
+                    const source = flag('auto') ? path.relative(dir, f).split(path.sep).join('/') : path.basename(f);
                     const folded = fold(attribute(parseTranscript(path.resolve(CWD, f)), events()), source);
                     rows = [...rows.filter((r) => r.source !== source), ...folded];
                     console.log(`${source}: ${folded.reduce((s, r) => s + r.calls, 0)} model calls in ${folded.length} rows`);
