@@ -1,0 +1,2 @@
+### Added
+- **A forced step a person decided is their waiver** (field report 21). `flow start` and `flow verdict` with `--force --by NAME --reason "…"` record NAME's waiver of no-forced-steps covering exactly the forced steps so far — when every earlier one was already covered; an agent's name is refused. A later force with nobody's name is not covered (it needs the guard change that a waiver covers what it saw).
