@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// the tests count their commands in a folder of their own, not in the data folder of whoever runs them (lib/surface.mjs)
+process.env.FACETKIT_DATA ??= fs.mkdtempSync(path.join(os.tmpdir(), 'facetkit-data-'));
+
 export function tmp(prefix = 'facetkit-') {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }

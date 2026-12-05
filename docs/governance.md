@@ -254,6 +254,16 @@ facet evidence import accept --log full.log --exit 0 --by ann --note "idle machi
 
 It is refused for another commit than the working tree's, for uncommitted changes to tracked files, and for an agent's name. It is recorded with the receipt of the registered command and the hash of the log (kept in the item's folder), as isolation `declared:<name>` — a person's statement, not an independent witness.
 
+## Surface (0.9)
+
+The kit grew a command or a rule each time something went wrong; `facet surface` shows what a project actually uses of it, and what each agent reads on every call.
+
+```
+facet surface [--days 90] [--json]
+```
+
+- **Commands**: each call is counted as its name (and the subcommand of `flow`, `proof`, `cost`, …) and the day — no arguments, no item, no path. The count lives in the user's data folder — `%LOCALAPPDATA%\facetkit\usage\` on Windows, `~/.local/share/facetkit/usage/` elsewhere (`FACETKIT_DATA` names another) — one file per project, named by a hash of its place (the git common folder, so every worktree counts together; the folder itself without git, as the domains' are). Never in a working tree, a change set or a commit; it survives a new clone; in CI nothing is counted; `"usage": false` turns it off. It is not evidence: unsigned, never read by a gate. Nothing is sent anywhere — `facet surface --json` is a file a person may pass on. Commands never called are listed: candidates for "experimental" in the README, removed only in 2.5 (P3).
+- **Agents**: for each role and phase of the loadouts, the words of the definition and of the composed rules, and how many of those words are in rules the record calls ignored or without effect (the diagnosis of `facet skills`). A weak rule is changed by a person after a trial (plan 3.6), not removed here.
 ## The watch over a running step (0.9)
 
 A step is watched by what it does, not by what its agent says: a journal event of the item, a command started or finished (`facet run` and `facet check` write both to the item's ledger), a file the step changed. A command inside its time limit whose process is alive counts as activity for as long as it runs. Thirty minutes of nothing turns the step red:
