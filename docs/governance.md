@@ -244,6 +244,8 @@ A check may carry its own limit and say how far it got when the limit cuts it of
 
 The limit is kept even when a process that left the group (a browser in its own session) holds the output open: after a short grace the run is over, exit 124. A run cut off records `timed out after N s: P passed, F failed so far` — information, never a pass.
 
+A failure the machine caused is told from one the product caused only with evidence. With `"settle": 3` in a check, a run cut off by its limit or run on a machine busier than its CPUs (the load is in every run's ledger entry) is run again alone three times once the load falls under half the CPUs (`quietWait`, 600 s at most). Passing every time records `env.flake` — among the board's anomalies, not a waiver — and the passing runs are the evidence; failing alone once keeps the failure as the product's. A failure on a quiet machine is never retried: that is a flaky test, and it is the product's.
+
 A full run a person made on an idle machine comes in without spending the agents' budget:
 
 ```bash

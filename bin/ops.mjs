@@ -398,8 +398,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         return true;
     };
     /** Runs one registered check and records its evidence with the receipt of the command; `as` records it under another name (the red check). */
+    let lastLoad = null;
     const runCheck = async (item, name, { as = name, extra: given = {} } = {}) => {
         let extra = given;
+        let loadOf = null;
         const cmd = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
         const ext = extensions.find((x) => x.checks?.[name]);
         let ok;
@@ -411,6 +413,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const limit = Number(opt('timeout', conf.timeout || 600));
             const r = await run(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), timeoutSec: limit, ledger: path.join(work, item, 'ledger.jsonl'), logDir: path.join(work, item, 'logs') });
             exit = r.exit;
+            loadOf = r.load ?? null;
             ok = r.exit === 0;
             value = `exit ${r.exit}`;
             // a run cut off by its time limit still says how far it got (field report 44): counted from the log with the check's own patterns
@@ -424,10 +427,39 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             receipt = { cmd: sha256(cmd, 16), exit: r.exit, log: r.log && fs.existsSync(r.log) ? sha256(fs.readFileSync(r.log), 16) : null };
         } else if (ext) ({ ok, value } = await ext.checks[name]({ cwd: CWD, item, events: events() }));
         else fail(`check: unknown check "${name}" (known: ${checkNames().join(', ')})`);
-        const recorded = as === name ? !!ok : exit !== undefined && exit !== 0 && exit !== 124; // red: the check failed, and not by running out of time
+        const recorded = as === name ? !!ok : exit !== undefined && exit !== 0 && exit !== 124;
+        lastLoad = loadOf; // red: the check failed, and not by running out of time
         say({ kind: 'evidence', item, name: as, ok: recorded, value, receipt, ...(as === name ? bound(item, name) : {}), ...extra });
         console.log(`${(as === name ? ok : recorded) ? '✓' : '✗'} ${as}${as !== name ? ` = ${name}` : ''}${value !== undefined ? ` (${value})` : ''}`);
-        return { ok: !!ok, recorded, value, exit };
+        return { ok: !!ok, recorded, value, exit, load: cmd ? lastLoad : null };
+    };
+    /**
+     * A failure the environment caused, told from one the product caused (field report 45) — only with evidence:
+     * the failing run was cut off by its limit or ran on a machine busier than its CPUs, and the check then passes
+     * alone `settle` times in a row once the machine is quiet. Then the failure is recorded as the environment's
+     * (`env.flake`, visible on the board, not a waiver) and the check's evidence is the passing runs. Anything less
+     * and the failure stands as the product's. `settle` comes from govern.checks.<name>.settle or --settle.
+     */
+    const settledCheck = async (item, name) => {
+        const first = await runCheck(item, name);
+        const conf = typeof govern.checks?.[name] === 'object' ? govern.checks[name] : {};
+        const settle = Number(opt('settle', conf.settle ?? 0));
+        if (first.ok || !settle || first.exit === undefined) return first;
+        const busy = first.load && first.load.cpus ? Math.max(first.load.start, first.load.end) > first.load.cpus : false;
+        if (first.exit !== 124 && !busy) return first;
+        // wait for a quiet machine (load under half the CPUs), at most quietWait seconds (600); Windows tells no load, so it only waits a moment
+        const quiet = () => process.platform === 'win32' || os.loadavg()[0] < os.cpus().length / 2;
+        const maxWait = Number(conf.quietWait ?? 600);
+        for (let waited = 0; !quiet() && waited < maxWait; waited += 15) await new Promise((r) => setTimeout(r, 15000));
+        console.log(`${name} failed ${first.exit === 124 ? 'by its time limit' : `under load ${first.load.start}→${first.load.end} on ${first.load.cpus} CPUs`} — running it alone ${settle} time(s) on a quiet machine`);
+        let last = first;
+        for (let i = 0; i < settle; i++) {
+            last = await runCheck(item, name);
+            if (!last.ok) return last; // fails alone too: the product's
+        }
+        say({ kind: 'env.flake', item, check: name, exit: first.exit, load: first.load ?? undefined, passes: settle });
+        console.log(`${name}: the failure was the environment's — it passed alone ${settle} time(s); recorded as env.flake, not as a pass of the busy run`);
+        return last;
     };
     const baseOf = (item) => ofItem(events(), item).find((e) => e.kind === 'item.open')?.base ?? 'HEAD';
     const runScan = (item) => {
@@ -818,7 +850,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fixes.push({ agent: 'red-first-specifier', mode: 'spec-gap' });
             } else if (!(await runCheck(item, red.check)).ok) fixes.push({ agent: 'slice-builder', mode: 'false-green' });
             // the project's own checks, as registered (facet.json fix.checks narrows them)
-            for (const name of (project.fix?.checks ?? checkNames()).filter((n) => n !== red?.check)) if (!(await runCheck(item, name)).ok && !fixes.some((f) => f.agent === 'slice-builder')) fixes.push({ agent: 'slice-builder', mode: 'regression' });
+            for (const name of (project.fix?.checks ?? checkNames()).filter((n) => n !== red?.check)) if (!(await settledCheck(item, name)).ok && !fixes.some((f) => f.agent === 'slice-builder')) fixes.push({ agent: 'slice-builder', mode: 'regression' });
             say({ kind: 'step.end', item, step: step.id, agent: 'facet', status: 'DONE' });
             const verdict = fixes.length ? 'REWORK' : 'PASS';
             say({ kind: 'verdict', item, verdict, fixes, scores: {}, by: 'facet' });
@@ -1119,7 +1151,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!wanted.length) fail('check: configure "facetkit": { "govern": { "checks": { "name": "command" } } } or an extension with checks');
             let failed = 0;
             for (const name of wanted) {
-                const { ok } = await runCheck(item, name);
+                const { ok } = await settledCheck(item, name);
                 if (!ok) failed++;
             }
             process.exit(failed ? 1 : 0);
