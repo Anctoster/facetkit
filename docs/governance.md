@@ -260,7 +260,7 @@ The kit grew a command or a rule each time something went wrong; `facet surface`
 facet surface [--days 90] [--json]
 ```
 
-- **Commands**: each call is counted as its name (and the subcommand of `flow`, `proof`, `cost`, …) and the day — no arguments, no item, no path. The count lives in the git folder (`.git/facet/usage.jsonl`): never in the working tree, a change set or a commit; outside git and in CI nothing is counted; `"usage": false` turns it off. Commands never called are listed: candidates for "experimental" in the README, removed only in 2.5 (P3).
+- **Commands**: each call is counted as its name (and the subcommand of `flow`, `proof`, `cost`, …) and the day — no arguments, no item, no path. The count lives in the user's data folder — `%LOCALAPPDATA%\facetkit\usage\` on Windows, `~/.local/share/facetkit/usage/` elsewhere (`FACETKIT_DATA` names another) — one file per project, named by a hash of its place (the git common folder, so every worktree counts together; the folder itself without git, as the domains' are). Never in a working tree, a change set or a commit; it survives a new clone; in CI nothing is counted; `"usage": false` turns it off. It is not evidence: unsigned, never read by a gate. Nothing is sent anywhere — `facet surface --json` is a file a person may pass on. Commands never called are listed: candidates for "experimental" in the README, removed only in 2.5 (P3).
 - **Agents**: for each role and phase of the loadouts, the words of the definition and of the composed rules, and how many of those words are in rules the record calls ignored or without effect (the diagnosis of `facet skills`). A weak rule is changed by a person after a trial (plan 3.6), not removed here.
 
 ## What only the person can do (0.9)

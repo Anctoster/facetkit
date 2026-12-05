@@ -46,7 +46,7 @@
 //
 // Configuration (optional) in the project's package.json:
 //   "facetkit": { "skills": ["docs/agents/skills"], "loadouts": "docs/agents/loadouts.json", "work": ".work", "dirs": ["src","server","tests"] }
-import { renderSurface, usageReport, useLine } from '../lib/surface.mjs';
+import { renderSurface, usageFile, usageReport, useLine } from '../lib/surface.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -331,24 +331,25 @@ const { evidence, evidenceImport, surfaceOfAgents, flowNames, ...opsRest } = ops
 Object.assign(commands, opsRest, { evidence: evidenceImport }, setupCommands({ CWD, KIT, opt, flag, fail, skills: () => loadSkills(skillDirs) }), ...extensions.map((x) => x.commands ?? {}));
 
 // plan 3.5: which commands a project uses — the command's name and the day, nothing else, kept locally
-// it lives in the git folder: never in the working tree, so never in a change set, a scan or a commit; outside git and in CI, no count
-const gitDir = (() => {
-    const r = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: CWD, encoding: 'utf-8' });
-    return r.status === 0 ? r.stdout.trim() : null;
+// it lives in the user's data folder, one file per project (lib/surface.mjs): never in a working tree, with or without
+// git; the project is its git common folder when there is one, so every worktree of a repository counts together
+const projectPlace = (() => {
+    const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: CWD, encoding: 'utf-8' });
+    return r.status === 0 ? path.resolve(CWD, r.stdout.trim()) : CWD;
 })();
-const usageFile = gitDir ? path.join(gitDir, 'facet', 'usage.jsonl') : null;
+const usagePath = usageFile(projectPlace);
 commands.surface = () => {
     const days = Number(opt('days', 90));
     const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
-    const uses = usageFile && fs.existsSync(usageFile) ? fs.readFileSync(usageFile, 'utf-8').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : [];
+    const uses = fs.existsSync(usagePath) ? fs.readFileSync(usagePath, 'utf-8').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : [];
     const known = [...Object.keys(commands).filter((c) => c !== 'surface'), ...flowNames().map((s) => `flow ${s}`)].sort();
-    const report = { since, usage: usageReport(uses, known, { since }), agents: surfaceOfAgents() };
+    const report = { since, file: usagePath, usage: usageReport(uses, known, { since }), agents: surfaceOfAgents() };
     console.log(flag('json') ? JSON.stringify(report, null, 2) : renderSurface(report));
 };
-if (usageFile && !process.env.CI && command && commands[command] && project.usage !== false && command !== 'surface') {
+if (!process.env.CI && command && commands[command] && project.usage !== false && command !== 'surface') {
     try {
-        fs.mkdirSync(path.dirname(usageFile), { recursive: true });
-        fs.appendFileSync(usageFile, `${JSON.stringify(useLine(command, positional[0]))}\n`);
+        fs.mkdirSync(path.dirname(usagePath), { recursive: true });
+        fs.appendFileSync(usagePath, `${JSON.stringify(useLine(command, positional[0]))}\n`);
     } catch { /* a read-only folder keeps no count */ }
 }
 

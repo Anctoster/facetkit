@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { agentSurface, usageReport, useLine } from '../lib/surface.mjs';
+import { agentSurface, usageFile, usageReport, useLine } from '../lib/surface.mjs';
 import { tmp, write } from './helpers.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'facet.mjs');
@@ -15,6 +15,15 @@ test('a use is the day and the command; a subcommand only for commands that have
     assert.deepEqual(useLine('approve', 'check-files:build', { day: '2026-12-05' }), { day: '2026-12-05', cmd: 'approve' });
     assert.deepEqual(useLine('flow', 'P03i', { day: 'd' }).cmd, 'flow', 'an item id is not a subcommand');
     assert.deepEqual(useLine('check', 'accept', { day: 'd' }).cmd, 'check');
+});
+
+test('the count lives in the user\'s data folder, one file per project, named by a hash — never by the project', () => {
+    const linux = usageFile('/work/VIS_Marina', { env: {}, platform: 'linux', home: '/home/ann' });
+    assert.match(linux, /^\/home\/ann\/\.local\/share\/facetkit\/usage\/[0-9a-f]{16}\.jsonl$/);
+    assert.doesNotMatch(linux, /VIS/);
+    assert.equal(path.dirname(usageFile('/x', { env: { LOCALAPPDATA: 'C:\\Users\\ann\\AppData\\Local' }, platform: 'win32', home: 'C:\\Users\\ann' })), path.join('C:\\Users\\ann\\AppData\\Local', 'facetkit', 'usage'));
+    assert.equal(path.dirname(usageFile('/x', { env: { FACETKIT_DATA: '/d' } })), path.join('/d', 'usage'));
+    assert.notEqual(usageFile('/a', { env: {} }), usageFile('/b', { env: {} }));
 });
 
 test('calls per command, and the known commands never called', () => {
@@ -30,26 +39,41 @@ test('what an agent reads: its definition and its rules, with the words in rules
     assert.deepEqual([a.total, a.definition, a.rules, a.weakWords, a.weak.map((w) => w.ref)], [103, 3, 100, 40, ['thrift-loop:hard-caps']]);
 });
 
-test('cli: commands are counted in the git folder, without their arguments, never in the working tree; usage: false keeps no count', () => {
+test('cli: counted in the user\'s data folder without arguments — never in the tree; worktrees count together; usage: false keeps no count', () => {
     const root = tmp();
+    const data = tmp();
     write(root, 'facet.json', JSON.stringify({ journal: '.facet/journal' }));
     write(root, 'facet.items.json', '{}');
     spawnSync('git', ['init', '-q'], { cwd: root });
-    const env = { ...process.env, FACET_WRITER: 'ann' };
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'i'], { cwd: root });
+    const env = { ...process.env, FACET_WRITER: 'ann', FACETKIT_DATA: data };
     delete env.CI;
-    const f = (...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: root, encoding: 'utf-8', env });
-    f('flow', 'open', 'SECRET-42', '--route', '', '--force');
-    f('flow', 'status');
-    const text = fs.readFileSync(path.join(root, '.git', 'facet', 'usage.jsonl'), 'utf-8');
+    const f = (cwd, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd, encoding: 'utf-8', env });
+    f(root, 'flow', 'open', 'SECRET-42', '--route', '', '--force');
+    f(root, 'flow', 'status');
+    const files = () => fs.readdirSync(path.join(data, 'usage'));
+    assert.equal(files().length, 1);
+    const file = path.join(data, 'usage', files()[0]);
+    const text = fs.readFileSync(file, 'utf-8');
     assert.doesNotMatch(text, /SECRET|route|force/);
     assert.deepEqual(text.trim().split('\n').map((l) => JSON.parse(l).cmd), ['flow open', 'flow status']);
-    assert.equal(spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: root, encoding: 'utf-8' }).stdout.includes('usage'), false, 'not in the working tree');
-    const s = f('surface');
+    assert.doesNotMatch(spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: root, encoding: 'utf-8' }).stdout, /usage/, 'nothing in the working tree');
+    const wt = path.join(tmp(), 'wt');
+    spawnSync('git', ['worktree', 'add', '-q', wt], { cwd: root });
+    write(wt, 'facet.json', JSON.stringify({ journal: '.facet/journal' }));
+    f(wt, 'audit');
+    assert.equal(files().length, 1, 'a worktree of the same repository counts in the same file');
+    const s = f(root, 'surface');
     assert.equal(s.status, 0, s.stderr);
     assert.match(s.stdout, /flow open +1/);
+    assert.match(s.stdout, /audit +1/);
     assert.match(s.stdout, /Never called \(\d+\)[\s\S]*flow judge/);
-    assert.equal(fs.readFileSync(path.join(root, '.git', 'facet', 'usage.jsonl'), 'utf-8'), text, 'surface itself is not counted');
+    const before = fs.readFileSync(file, 'utf-8');
     write(root, 'facet.json', JSON.stringify({ journal: '.facet/journal', usage: false }));
-    f('flow', 'status');
-    assert.equal(fs.readFileSync(path.join(root, '.git', 'facet', 'usage.jsonl'), 'utf-8'), text);
+    f(root, 'flow', 'status');
+    assert.equal(fs.readFileSync(file, 'utf-8'), before, 'usage: false, and surface itself, are not counted');
+    const outside = tmp();
+    f(outside, 'surface');
+    f(outside, 'audit');
+    assert.equal(files().length, 2, 'a folder without git is counted too, in its own file');
 });
