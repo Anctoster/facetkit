@@ -46,6 +46,7 @@ import { route } from '../lib/router.mjs';
 import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
+import { agentSurface } from '../lib/surface.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
 import { anomalies, timeline } from '../lib/observe.mjs';
 import { beliefs, hindsight, proposals, renderBeliefs, reviewChanges, signals } from '../lib/retro.mjs';
@@ -829,7 +830,22 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         },
     };
 
+    /** Plan 3.5: what each agent reads on every call — its definition and its composed rules — with the rules the record calls weak. */
+    const surfaceOfAgents = () => {
+        const facets = allFacets();
+        const verdicts = new Map(diagnose(exposures(events(), { ledgerOf, facets }), facets).map((r) => [r.facet, r.verdict]));
+        const roles = loadouts().roles ?? {};
+        return Object.entries(roles).flatMap(([agent, role]) => Object.keys(role.phases ?? {}).map((phase) => {
+            const lo = loadoutPicks(loadouts(), agent, phase);
+            const rules = compose(resolvePicks(skills(), lo.picks).facets, { budget: lo.budget }).used;
+            const file = [path.join(CWD, '.claude', 'agents', `${agent}.md`), path.join(KIT, 'agents', `${agent}.md`)].find((f) => fs.existsSync(f));
+            return agentSurface({ agent, phase, definition: file ? fs.readFileSync(file, 'utf-8') : '', rules, verdicts });
+        }));
+    };
+
     return {
+        surfaceOfAgents,
+        flowNames: () => Object.keys(flow),
         evidence,
         flow() {
             if (!flow[positional[0]]) fail(`flow: ${Object.keys(flow).join(' | ')}`);

@@ -46,6 +46,7 @@
 //
 // Configuration (optional) in the project's package.json:
 //   "facetkit": { "skills": ["docs/agents/skills"], "loadouts": "docs/agents/loadouts.json", "work": ".work", "dirs": ["src","server","tests"] }
+import { renderSurface, usageReport, useLine } from '../lib/surface.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -326,8 +327,30 @@ for (const spec of project.extensions ?? []) {
     extensions.push(mod.default ?? mod);
 }
 const ops = opsCommands({ CWD, KIT, project, opt, opts, flag, list, fail, positional, work, readJson, loadoutsFile, extensions, skills: () => loadSkills(skillDirs) });
-const { evidence, evidenceImport, ...opsRest } = ops;
+const { evidence, evidenceImport, surfaceOfAgents, flowNames, ...opsRest } = ops;
 Object.assign(commands, opsRest, { evidence: evidenceImport }, setupCommands({ CWD, KIT, opt, flag, fail, skills: () => loadSkills(skillDirs) }), ...extensions.map((x) => x.commands ?? {}));
+
+// plan 3.5: which commands a project uses — the command's name and the day, nothing else, kept locally
+// it lives in the git folder: never in the working tree, so never in a change set, a scan or a commit; outside git and in CI, no count
+const gitDir = (() => {
+    const r = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: CWD, encoding: 'utf-8' });
+    return r.status === 0 ? r.stdout.trim() : null;
+})();
+const usageFile = gitDir ? path.join(gitDir, 'facet', 'usage.jsonl') : null;
+commands.surface = () => {
+    const days = Number(opt('days', 90));
+    const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    const uses = usageFile && fs.existsSync(usageFile) ? fs.readFileSync(usageFile, 'utf-8').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : [];
+    const known = [...Object.keys(commands).filter((c) => c !== 'surface'), ...flowNames().map((s) => `flow ${s}`)].sort();
+    const report = { since, usage: usageReport(uses, known, { since }), agents: surfaceOfAgents() };
+    console.log(flag('json') ? JSON.stringify(report, null, 2) : renderSurface(report));
+};
+if (usageFile && !process.env.CI && command && commands[command] && project.usage !== false && command !== 'surface') {
+    try {
+        fs.mkdirSync(path.dirname(usageFile), { recursive: true });
+        fs.appendFileSync(usageFile, `${JSON.stringify(useLine(command, positional[0]))}\n`);
+    } catch { /* a read-only folder keeps no count */ }
+}
 
 // every use of a tool inside an item leaves a line in its ledger: that is how adherence to a rule is seen
 if (item && command && !['flow', 'run', 'ledger', 'ci-verify'].includes(command)) { // ci-verify is a CI run, not an agent's use of a tool

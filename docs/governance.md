@@ -252,6 +252,17 @@ facet evidence import accept --log full.log --exit 0 --by ann --note "idle machi
 
 It is refused for another commit than the working tree's, for uncommitted changes to tracked files, and for an agent's name. It is recorded with the receipt of the registered command and the hash of the log (kept in the item's folder), as isolation `declared:<name>` — a person's statement, not an independent witness.
 
+## Surface (0.9)
+
+The kit grew a command or a rule each time something went wrong; `facet surface` shows what a project actually uses of it, and what each agent reads on every call.
+
+```
+facet surface [--days 90] [--json]
+```
+
+- **Commands**: each call is counted as its name (and the subcommand of `flow`, `proof`, `cost`, …) and the day — no arguments, no item, no path. The count lives in the git folder (`.git/facet/usage.jsonl`): never in the working tree, a change set or a commit; outside git and in CI nothing is counted; `"usage": false` turns it off. Commands never called are listed: candidates for "experimental" in the README, removed only in 2.5 (P3).
+- **Agents**: for each role and phase of the loadouts, the words of the definition and of the composed rules, and how many of those words are in rules the record calls ignored or without effect (the diagnosis of `facet skills`). A weak rule is changed by a person after a trial (plan 3.6), not removed here.
+
 ## What only the person can do (0.9)
 
 Some actions are the person's by design — writing a baseline, raising a limit, a commit. Declared in facet.json, they are listed when the item opens and asked when they fall due, all at once, before the step that needs them — not discovered when an agent stops:
