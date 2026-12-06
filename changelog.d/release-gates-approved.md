@@ -1,0 +1,2 @@
+### Changed
+- The release conditions of 0.9.0 (`release-gates.json`) are approved by the owner and bind: `facet release check 0.9.0` refuses the release until the pilot report `pilots/0.9.0.json` meets them — at least three real fixes on the short route with a median of at most an hour and at most one unplanned stop, and at least ten items with a median of at most one unplanned stop and at most one in five stopping three times or more.

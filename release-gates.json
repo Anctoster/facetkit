@@ -1,8 +1,8 @@
 {
   "$comment": "Principle P1: a version is released only when its field data meets these conditions. The numbers come from a pilot report (facet pilot report --json) kept in pilots/<version>.json — computed from the pilot projects' journals, numbers only. A version's conditions bind once a person approves them (status: approved, by).",
   "0.9.0": {
-    "status": "proposed",
-    "by": null,
+    "status": "approved",
+    "by": "Anctoster",
     "conditions": [
       {
         "metric": "fix.items",
@@ -40,6 +40,7 @@
         "value": 0.2,
         "why": "at most one item in five stops unplanned three times or more — the tail a median hides"
       }
-    ]
+    ],
+    "approvedAt": "2026-12-06"
   }
 }
