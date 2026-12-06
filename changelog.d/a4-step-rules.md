@@ -1,0 +1,2 @@
+### Added
+- **The rules of one step** (plan 3.8, A4). `rules.max` in facet.json caps the rules a step is given — experiments' rules always, then those guarding the causes this agent is actually sent back for, then the loadout's order; `rules.example` adds one worked case from the agent's own incidents. `step.start` records what was left out and whether a case was given. Off by default; the incident replay of 3.6 decides whether either helps.
