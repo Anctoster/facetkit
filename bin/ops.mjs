@@ -44,7 +44,7 @@ import { openedByStep, renderTensions, tensionsOf } from '../lib/tension.mjs';
 import { firstSnapshotRef, snapshotRef } from '../lib/evalx.mjs';
 import { witness, witnessDigest, witnessLevelOf, exportProof, renderBundle, verifyBundle, createProof, decay, fileHashes, proofPath, renderDecay, renderProof, scopesNow, sourceState, verifyProof } from '../lib/proof.mjs';
 import { planMutants, probe } from '../lib/mutaprobe.mjs';
-import { route } from '../lib/router.mjs';
+import { compareRoutes, route } from '../lib/router.mjs';
 import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
@@ -511,7 +511,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     };
     const pickModel = (step, state) => {
         const base = modelFor(step, { loadouts: loadouts(), flow: flowDef, tier: state.tier });
-        const r = project.router?.enabled && step.agent && !base.escalated ? route({ agent: step.agent, base: base.model, tier: state.tier, rows: matrix(observations(events()), { minN: project.router.minN ?? 5 }), ladder: flowDef.ladder, seen: observations(events()).filter((o) => o.agent === step.agent).length, options: project.router }) : null;
+        // plan 3.4b: the agent's record on this class of task, and the bar its risk sets
+        const opened = ofItem(events(), state.item).find((e) => e.kind === 'item.open') ?? {};
+        const taskClass = opened.class ?? routing()[state.item]?.class ?? (opened.mode === 'fix' ? 'fix' : null);
+        const risk = opened.risk ?? routing()[state.item]?.risk ?? 'normal';
+        const obsNow = project.router?.enabled ? observations(events()) : [];
+        const r = project.router?.enabled && step.agent && !base.escalated ? route({ agent: step.agent, base: base.model, tier: state.tier, rows: matrix(obsNow, { minN: project.router.minN ?? 5 }), classRows: taskClass ? matrix(obsNow.filter((o) => o.taskClass === taskClass), { minN: project.router.minN ?? 5 }) : [], taskClass, risk, verdict: Boolean(step.verdict), ladder: flowDef.ladder, seen: obsNow.filter((o) => o.agent === step.agent).length, options: project.router }) : null;
         const ext = extensions.map((x) => x.route?.(step, { state, base: base.model, events: events() })).find(Boolean);
         const healed = step.agent ? overrides(events()).models[step.agent] : null; // a weak agent on probation one model up (facet heal)
         const ladder = flowDef.ladder ?? [];
@@ -719,7 +724,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // what only the person can do in this item, declared by the project (facet.json "owner"): said now, asked when due (field report 26)
             const onRoute = new Set([...steps.map((s) => s.id), 'close']);
             const ownerActions = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why }));
-            say({ kind: 'item.open', item, owner: ownerActions.length ? ownerActions : undefined, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
+            say({ kind: 'item.open', item, owner: ownerActions.length ? ownerActions : undefined, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, risk: known.risk ?? undefined, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
             if (withheld) console.log(`this item goes without ${withheld.ref} (seeded draw, p=${withheld.p}); its backstop is enforced by the policy — nothing is announced to the agents`);
             const yours = [...ownerActions.map((a) => `before ${a.before}: ${a.do}`), ...steps.filter((s) => s.manual).map((s) => `${s.id}: ${s.manual}`)];
             console.log(`${item} opened with ${steps.length} steps: ${steps.map((s) => s.id).join(' → ')}${yours.length ? `\nwhat this item will need from you, asked when due:\n${yours.map((y) => `  · ${y}`).join('\n')}` : ''}\n\n${describe(upcoming(item))}`);
@@ -1083,6 +1088,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 console.log(flag('json') ? JSON.stringify(rows, null, 2) : rows.length ? renderMatrix(rows) : 'no closed items yet — the matrix fills as items close');
                 const replays = events().filter((e) => e.kind === 'eval.replay');
                 if (replays.length && !flag('json')) console.log(`\nreplays:\n${replays.map((e) => `  ${e.item}/${e.step} ${String(e.agent).padEnd(20)} ${String(e.model).padEnd(8)} checks ${e.passed}/${e.total}${e.tokens ? ` · ${e.tokens} tok` : ''}`).join('\n')}`);
+            } else if (mode === 'routes') {
+                // plan 3.4b: what the record-based route would have chosen on the finished items, priced by median tokens
+                const all = obs();
+                const rows = matrix(all, { minN });
+                const cmp = compareRoutes(all.filter((o) => !opt('agent') || o.agent === opt('agent')), { rows, classRowsOf: (c) => (c ? matrix(all.filter((o) => o.taskClass === c), { minN }) : []), ladder: flowDef.ladder, options: { ...(project.router ?? {}), minN } });
+                if (flag('json')) return void console.log(JSON.stringify(cmp, null, 2));
+                const moved = cmp.lines.filter((l) => l.was !== l.now);
+                console.log(`${cmp.lines.length} agent runs on closed items; the record would change the model of ${cmp.changed}${moved.length ? `:\n${moved.slice(0, 20).map((l) => `  ${l.item} ${String(l.agent).padEnd(18)} ${l.taskClass ?? '-'} ${l.was} → ${l.now} — ${l.reason}`).join('\n')}` : ''}`);
+                console.log(cmp.before ? `tokens of the priced runs: ${cmp.before} → ${cmp.after} (${cmp.after <= cmp.before ? '−' : '+'}${Math.abs(Math.round((1 - cmp.after / cmp.before) * 100))} %) · ${cmp.unpriced} run(s) without a price. An estimate from medians, not a replay: the replay of the pilot tasks decides (plan 3.4).` : 'no tokens recorded: nothing to price (facet cost import)');
             } else if (mode === 'compare') {
                 const rows = matrix(obs(), { minN });
                 const agents = opt('agent') ? [opt('agent')] : [...new Set(rows.map((r) => r.agent))];

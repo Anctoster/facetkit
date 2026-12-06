@@ -20,7 +20,7 @@
 //   facet note "done …; next …"                      a checkpoint in the running step
 //   facet mem add|recall|list|retire                 memory tied to territory, anchored and earned
 //   facet cost import TRANSCRIPT… | report           where the tokens went
-//   facet eval matrix|compare|snapshot|replay|judge  agents × models, from real work and replays
+//   facet eval matrix|compare|routes|snapshot|replay|judge  agents × models, from real work and replays; routes: what the record would choose
 //   facet retro report|signal|adopt|hindsight        beliefs, proposals, late evidence
 //   facet plan [next] [--write FILE]                 sessions and forecast
 //   facet timeline [--item ID] · facet journal       what happened; is the history intact
