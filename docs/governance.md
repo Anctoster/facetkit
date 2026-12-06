@@ -185,6 +185,17 @@ facet proof verify --item P07
 
 **Trust comes from a commit.** The keys a project trusts are read from `.facet/trust.json` as committed at `HEAD`, or at the ref `govern.trustRef` names (for example `origin/main`, the reviewed branch). A key added to the working copy and not committed is not trusted; a key removed and not committed still is. Every run that reads trust says so on stderr when the working copy differs. Outside git the file is read as it is and marked *uncommitted*.
 
+**A key has a life (0.9).** A key is never removed from the file — what it signed before is still judged by it:
+
+```bash
+facet key rotate                                  # a new key for this machine in the old one's role; the old one retired, its file moved to retired/
+facet key retire <key id> [--reason "…"]          # it still vouches for what it signed before, nothing after
+facet key revoke <key id> --reason "laptop lost"  # it vouches only for journal events a commit held before the revocation
+facet key trust <public key> --name ci --role witness --expires 2027-06-30
+```
+
+Retired or expired, a key's signature counts for records made before then, by the time they state: the key was not stolen. Revoked, a stated time proves nothing — the key may be in other hands — so a journal event counts only if a commit held it before the revocation (`git blame` over the journal), and a pack or a witness record signed by it no longer counts. A signature that no longer vouches is *lapsed*: not trusted, not tampering; `facet journal` counts them. Like any change of trust, a retirement or revocation is in force once `.facet/trust.json` is committed.
+
 | Status | Means |
 |---|---|
 | VALID | the pack is whole, signed by a trusted key (or signatures are not required), the sources are the ones proven, the journal still gives the same verdict, and no witness that counts (signed by a trusted witness that did not sign the pack) disagreed |

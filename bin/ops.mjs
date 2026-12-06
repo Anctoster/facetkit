@@ -25,7 +25,7 @@ import { candidates, cfReport, armRules, renderCf, writeRules } from '../lib/cou
 import { exportKnowledge, importLessons, IMPORT_START, pool, renderPool } from '../lib/crosslearn.mjs';
 import { AUDIENCES, explain, explainHtml } from '../lib/explain.mjs';
 import { checkFitness, renderFitness } from '../lib/fitness.mjs';
-import { addTrust, newKey, saveKey, trustFile } from '../lib/sign.mjs';
+import { addTrust, keysDir, newKey, saveKey, trustFile } from '../lib/sign.mjs';
 import { closeCharter, chartersDir, confirmByHand, loadBug, loadBugs, newBug, newCharter, nextStatus, OPEN as OPEN_BUGS, readiness, renderReadiness, renderRiskMap, riskMap, runRepro, saveBug, SEVERITIES, testsNaming } from '../lib/qa.mjs';
 import { history as gitHistory } from '../lib/atlas.mjs';
 import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDecision } from '../lib/decisions.mjs';
@@ -57,7 +57,7 @@ import { readLedger, run } from '../lib/thrift.mjs';
 import { itemEnv, safeEnv, SAFE_ITEM, withItem } from '../lib/shell.mjs';
 import { readDomainJournal, toImport } from '../lib/domainlog.mjs';
 import { environment } from '../lib/envinfo.mjs';
-import { eventSigner, eventVerifiers, keyFromPem, loadKey, loadTrust, sign } from '../lib/sign.mjs';
+import { eventSigner, eventVerifiers, keyFromPem, loadKey, loadTrust, setStanding, sign } from '../lib/sign.mjs';
 import { sha256 } from '../lib/text.mjs';
 
 export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], flag, list, fail, positional, work, readJson, loadoutsFile, extensions = [], skills = () => [] }) {
@@ -1168,7 +1168,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (v.unsigned.length) console.error(`journal: ${v.unsigned.length} event(s) not signed by a trusted key while govern.signEvents is "required"`);
             if (v.broken.length || v.structure.length || v.conflicts.length || v.signatures.bad || v.unsigned.length) process.exit(1);
             if (!v.segments) return void console.log('journal: nothing recorded yet');
-            console.log(`journal ${v.status}: ${v.events} events${v.segments > 1 || me ? ` in ${v.segments} segment(s)` : ''}, ${openItems(ev).length} open, ${closedItems(ev).length} closed${v.epoch ? ` · epoch ${v.epoch}` : ''}${v.signatures.signed ? ` · ${v.signatures.signed} signed by trusted keys` : ''}${v.signatures.unknown ? ` · ${v.signatures.unknown} signed by keys this project does not trust` : ''}`);
+            console.log(`journal ${v.status}: ${v.events} events${v.segments > 1 || me ? ` in ${v.segments} segment(s)` : ''}, ${openItems(ev).length} open, ${closedItems(ev).length} closed${v.epoch ? ` · epoch ${v.epoch}` : ''}${v.signatures.signed ? ` · ${v.signatures.signed} signed by trusted keys` : ''}${v.signatures.unknown ? ` · ${v.signatures.unknown} signed by keys this project does not trust` : ''}${v.signatures.lapsed ? ` · ${v.signatures.lapsed} signed by a key after it was retired, expired or revoked` : ''}`);
         },
         // ---- quality and governance ----------------------------------------------------------
         scan() {
@@ -2012,15 +2012,45 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 const file = saveKey(k);
                 return void console.log(`key ${k.id} written to ${file} (keep it private; it never belongs in a repository)\npublic key: ${k.pub}\nto let this project trust it: facet key trust ${k.pub} --name "<who>" --role writer|witness|releaser`);
             }
+            const commitNote = `not in force until you commit ${path.relative(CWD, trustFile(CWD))}: trust is read from ${project.govern?.trustRef ?? 'HEAD'}`;
+            if (sub === 'retire' || sub === 'revoke') {
+                // plan 3.1: the key stays; what it signed before still counts — retired by the stated time, revoked only by the commit time
+                const id = positional[1] ?? fail(`key ${sub}: facet key ${sub} <key id> ${sub === 'revoke' ? '--reason "…"' : '[--reason "…"]'}`);
+                if (sub === 'revoke' && !opt('reason')) fail('key revoke: --reason — a revocation says why (lost, leaked, left the team)');
+                try {
+                    const k = setStanding(CWD, id, { status: sub === 'retire' ? 'retired' : 'revoked', reason: opt('reason') });
+                    return void console.log(sub === 'retire' ? `${k.id} (${k.name}) retired at ${k.retiredAt}: what it signed before still counts, nothing after — ${commitNote}` : `${k.id} (${k.name}) revoked at ${k.revokedAt}: it vouches only for events a commit held before now; packs and witness records signed by it no longer count — ${commitNote}`);
+                } catch (error) {
+                    fail(`key ${sub}: ${error.message}`);
+                }
+            }
+            if (sub === 'rotate') {
+                // a new key for this machine, trusted in the old one's role; the old one retired, pointing at the new
+                const old = myKey();
+                const was = old ? trustNow().keys.find((k) => k.id === old.id) : null;
+                const k = newKey();
+                const file = saveKey(k);
+                const e = addTrust(CWD, { pub: k.pub, name: opt('name') ?? was?.name ?? fail('key rotate: --name — a key is trusted as somebody'), role: opt('role', was?.role ?? 'writer'), expires: opt('expires') });
+                if (was) setStanding(CWD, was.id, { status: 'retired', replacedBy: e.id, reason: 'rotated' });
+                // the old private key leaves the keys folder for retired/ (kept, never used again): this machine now signs with the new one
+                const oldFile = old ? path.join(keysDir(), `${old.id}.pem`) : null;
+                if (oldFile && fs.existsSync(oldFile) && !process.env.FACET_KEY) {
+                    fs.mkdirSync(path.join(keysDir(), 'retired'), { recursive: true, mode: 0o700 });
+                    fs.renameSync(oldFile, path.join(keysDir(), 'retired', `${old.id}.pem`));
+                }
+                return void console.log(`new key ${e.id} written to ${file}, trusted as ${e.name} (${e.role})${was ? `; ${was.id} retired, replaced by it` : ''}${oldFile ? '; the old private key moved to retired/' : ''} — ${commitNote}.${process.env.FACET_KEY ? ' FACET_KEY still points at the old key: point it at the new file.' : ''}`);
+            }
             if (sub === 'trust') {
-                const pub = positional[1] ?? myKey()?.pub ?? fail('key trust: facet key trust <public key> --name NAME --role writer|witness|releaser');
+                const pub = positional[1] ?? myKey()?.pub ?? fail('key trust: facet key trust <public key> --name NAME --role writer|witness|releaser [--expires YYYY-MM-DD]');
                 if (!['writer', 'witness', 'releaser'].includes(opt('role', 'writer'))) fail('key trust: --role writer|witness|releaser');
-                const e = addTrust(CWD, { pub, name: opt('name') ?? fail('key trust: --name — a key is trusted as somebody'), role: opt('role', 'writer') });
+                if (opt('expires') && !Number.isFinite(Date.parse(opt('expires')))) fail('key trust: --expires YYYY-MM-DD');
+                const e = addTrust(CWD, { pub, name: opt('name') ?? fail('key trust: --name — a key is trusted as somebody'), role: opt('role', 'writer'), expires: opt('expires') ? new Date(Date.parse(opt('expires'))).toISOString() : undefined });
                 return void console.log(`trusted: ${e.id} as ${e.name} (${e.role}) in ${path.relative(CWD, trustFile(CWD))} — not trusted until you commit it: trust is read from ${project.govern?.trustRef ?? 'HEAD'}, and a change of this file is a change of who may vouch`);
             }
             const t = trustNow();
             const mine = myKey();
-            console.log([`this machine signs with: ${mine ? mine.id : 'no key (facet key new)'}`, ...t.keys.map((k) => `  ${k.id}  ${k.name.padEnd(20)} ${k.role.padEnd(9)} added ${k.added.slice(0, 10)}${mine?.id === k.id ? '  ← this machine' : ''}`), ...t.forged.map((id) => `  ${id}  DROPPED: its id does not match its public key`)].join('\n'));
+            const standingOf = (k) => (k.status === 'revoked' ? `revoked ${k.revokedAt.slice(0, 10)}${k.reason ? ` (${k.reason})` : ''}` : k.status === 'retired' ? `retired ${k.retiredAt.slice(0, 10)}${k.replacedBy ? ` → ${k.replacedBy}` : ''}` : k.expires ? `expires ${k.expires.slice(0, 10)}` : 'active');
+            console.log([`this machine signs with: ${mine ? mine.id : 'no key (facet key new)'}`, ...t.keys.map((k) => `  ${k.id}  ${k.name.padEnd(20)} ${k.role.padEnd(9)} added ${k.added.slice(0, 10)}  ${standingOf(k)}${mine?.id === k.id ? '  ← this machine' : ''}`), ...t.forged.map((id) => `  ${id}  DROPPED: its id does not match its public key`)].join('\n'));
         },
         trust() {
             const t = trust(events(), { policy: policy(), checks: checkNames(), project: projectFacts() });
