@@ -755,6 +755,24 @@ def stalled_once(j, root, s):
         j.add("stall", item=s["item"], step=s["running"], silent_min=int(w[0]))
     return True
 
+def count_use(root, cmd, engine):
+    """FacetKit 0.9, plan 3.5: which commands a project uses — the engine, the command and the day, nothing else,
+    in the user's data folder, one file per project named by a hash of its place (the same place and format as the
+    core's count). Outside every working tree; not in CI; FACETKIT_USAGE=0 turns it off; never fails the command."""
+    if os.environ.get("CI") or os.environ.get("FACETKIT_USAGE") == "0" or not cmd:
+        return
+    try:
+        base = os.environ.get("FACETKIT_DATA") or (
+            os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local"), "facetkit")
+            if os.name == "nt" else os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "facetkit"))
+        place = os.path.abspath(root)
+        key = hashlib.sha256(place.encode("utf-8")).hexdigest()[:16]
+        os.makedirs(os.path.join(base, "usage"), exist_ok=True)
+        with open(os.path.join(base, "usage", key + ".jsonl"), "a", encoding="utf-8") as h:
+            h.write(json.dumps({"day": time.strftime("%Y-%m-%d"), "cmd": "%s %s" % (engine, cmd)}) + "\n")
+    except OSError:
+        pass
+
 
 def need(j, routes):
     s = state(j, routes)
@@ -1232,6 +1250,7 @@ def main():
     p.add_argument("--file"); p.add_argument("--sha"); p.add_argument("--name"); p.add_argument("--by"); p.add_argument("--out")
     efficiency.add_parsers(sub)
     a = ap.parse_args()
+    count_use(a.root, a.cmd, os.path.splitext(os.path.basename(__file__))[0])
     j = Journal(a.root)
     routes = load_routes(a.root)
 

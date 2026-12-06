@@ -48,6 +48,7 @@ import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
 import { checkGates, pilotMetrics, renderGates } from '../lib/pilot.mjs';
+import { agentSurface } from '../lib/surface.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
 import { anomalies, timeline } from '../lib/observe.mjs';
 import { beliefs, hindsight, proposals, renderBeliefs, reviewChanges, signals } from '../lib/retro.mjs';
@@ -215,6 +216,28 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
+    /**
+     * A forced start or verdict a person took and named (field report 21): `--force --by NAME --reason "…"` is recorded
+     * as that person's waiver of no-forced-steps, covering exactly the forced steps so far — when every earlier one was
+     * already covered. An agent's name is refused; without --by nothing changes: the force counts against the item.
+     */
+    const checkForceBy = () => {
+        const by = opt('by');
+        if (!by || !flag('force')) return;
+        if (new Set(flowDef.steps.map((x) => x.agent).filter(Boolean)).has(by)) fail('--by names the person who decided to force it — not an agent');
+        if (!opt('reason')) fail('--force --by NAME needs --reason "…": the decision is recorded as a waiver');
+    };
+    const forcedByPerson = (item, what) => {
+        const by = opt('by');
+        if (!by || !flag('force')) return;
+        const mine = ofItem(events(), item);
+        const count = mine.filter((e) => (e.kind === 'step.start' || e.kind === 'verdict') && e.forced).length;
+        const last = mine.filter((e) => e.kind === 'waiver' && e.rule === 'no-forced-steps').at(-1);
+        const coveredBefore = count - 1 === 0 || (last && (typeof last.saw !== 'number' || last.saw >= count - 1));
+        if (!coveredBefore) return void console.log(`${count - 1} earlier forced step(s) of ${item} are not waived: this one is not recorded as ${by}'s waiver either — decide on all of them: facet waive no-forced-steps --item ${item} --by ${by} --reason "…"`);
+        say({ kind: 'waiver', item, rule: 'no-forced-steps', reason: `${what}: ${opt('reason')}`, by, saw: count });
+        console.log(`recorded as ${by}'s waiver of no-forced-steps (${count} forced step(s) so far) — it shows in the attestation and caps the assurance level`);
+    };
     /** The watch over the running steps of an item: what each does, measured, not reported; a stall is recorded once per run of the step. */
     const watchOf = (item, { record: rec = true } = {}) => {
         const all = events();
@@ -377,8 +400,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         return true;
     };
     /** Runs one registered check and records its evidence with the receipt of the command; `as` records it under another name (the red check). */
+    let lastLoad = null;
     const runCheck = async (item, name, { as = name, extra: given = {} } = {}) => {
         let extra = given;
+        let loadOf = null;
         const cmd = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
         const ext = extensions.find((x) => x.checks?.[name]);
         let ok;
@@ -390,6 +415,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const limit = Number(opt('timeout', conf.timeout || 600));
             const r = await run(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), timeoutSec: limit, ledger: path.join(work, item, 'ledger.jsonl'), logDir: path.join(work, item, 'logs') });
             exit = r.exit;
+            loadOf = r.load ?? null;
             ok = r.exit === 0;
             value = `exit ${r.exit}`;
             // a run cut off by its time limit still says how far it got (field report 44): counted from the log with the check's own patterns
@@ -403,10 +429,39 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             receipt = { cmd: sha256(cmd, 16), exit: r.exit, log: r.log && fs.existsSync(r.log) ? sha256(fs.readFileSync(r.log), 16) : null };
         } else if (ext) ({ ok, value } = await ext.checks[name]({ cwd: CWD, item, events: events() }));
         else fail(`check: unknown check "${name}" (known: ${checkNames().join(', ')})`);
-        const recorded = as === name ? !!ok : exit !== undefined && exit !== 0 && exit !== 124; // red: the check failed, and not by running out of time
+        const recorded = as === name ? !!ok : exit !== undefined && exit !== 0 && exit !== 124;
+        lastLoad = loadOf; // red: the check failed, and not by running out of time
         say({ kind: 'evidence', item, name: as, ok: recorded, value, receipt, ...(as === name ? bound(item, name) : {}), ...extra });
         console.log(`${(as === name ? ok : recorded) ? '✓' : '✗'} ${as}${as !== name ? ` = ${name}` : ''}${value !== undefined ? ` (${value})` : ''}`);
-        return { ok: !!ok, recorded, value, exit };
+        return { ok: !!ok, recorded, value, exit, load: cmd ? lastLoad : null };
+    };
+    /**
+     * A failure the environment caused, told from one the product caused (field report 45) — only with evidence:
+     * the failing run was cut off by its limit or ran on a machine busier than its CPUs, and the check then passes
+     * alone `settle` times in a row once the machine is quiet. Then the failure is recorded as the environment's
+     * (`env.flake`, visible on the board, not a waiver) and the check's evidence is the passing runs. Anything less
+     * and the failure stands as the product's. `settle` comes from govern.checks.<name>.settle or --settle.
+     */
+    const settledCheck = async (item, name) => {
+        const first = await runCheck(item, name);
+        const conf = typeof govern.checks?.[name] === 'object' ? govern.checks[name] : {};
+        const settle = Number(opt('settle', conf.settle ?? 0));
+        if (first.ok || !settle || first.exit === undefined) return first;
+        const busy = first.load && first.load.cpus ? Math.max(first.load.start, first.load.end) > first.load.cpus : false;
+        if (first.exit !== 124 && !busy) return first;
+        // wait for a quiet machine (load under half the CPUs), at most quietWait seconds (600); Windows tells no load, so it only waits a moment
+        const quiet = () => process.platform === 'win32' || os.loadavg()[0] < os.cpus().length / 2;
+        const maxWait = Number(conf.quietWait ?? 600);
+        for (let waited = 0; !quiet() && waited < maxWait; waited += 15) await new Promise((r) => setTimeout(r, 15000));
+        console.log(`${name} failed ${first.exit === 124 ? 'by its time limit' : `under load ${first.load.start}→${first.load.end} on ${first.load.cpus} CPUs`} — running it alone ${settle} time(s) on a quiet machine`);
+        let last = first;
+        for (let i = 0; i < settle; i++) {
+            last = await runCheck(item, name);
+            if (!last.ok) return last; // fails alone too: the product's
+        }
+        say({ kind: 'env.flake', item, check: name, exit: first.exit, load: first.load ?? undefined, passes: settle });
+        console.log(`${name}: the failure was the environment's — it passed alone ${settle} time(s); recorded as env.flake, not as a pass of the busy run`);
+        return last;
     };
     const baseOf = (item) => ofItem(events(), item).find((e) => e.kind === 'item.open')?.base ?? 'HEAD';
     const runScan = (item) => {
@@ -647,7 +702,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // what was already uncommitted at the step's first start is not its own change (H2, H4, the handoff's "Files changed")
             const watched = ['red', 'spec', 'probe', 'build', 'ops'].includes(stepId) && !ofItem(events(), item).some((e) => e.kind === 'step.start' && e.step === stepId) && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status === 0;
             const dirty = watched ? dirtyAtStart(CWD) : undefined;
+            checkForceBy();
             say({ kind: 'step.start', item, step: stepId, agent: step.agent, dirty: dirty && Object.keys(dirty).length <= 5000 ? dirty : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined });
+            if (n.step !== stepId) forcedByPerson(item, `${stepId} started out of turn`);
             if (rules.file) console.log(`rules for this step (give the agent this file instead of its usual one): ${path.relative(CWD, rules.file)}`);
             if (rules.model) console.log(`model for this step, set by an experiment: ${rules.model} — call the agent on it`);
             const wanted = project.eval?.snapshot ?? [];
@@ -756,7 +813,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 if (h1.length) fail(`flow verdict: PASS rests on OKs without a valid receipt\n${h1.map((p) => `  ✗ ${p.kind} ${p.what} — ${p.fix}`).join('\n')}`);
             }
             const judging = itemState(events(), item)?.steps.filter((s) => s.verdict && s.status === 'done').at(-1)?.id ?? null;
+            checkForceBy();
             say({ kind: 'verdict', item, verdict, fixes, scores, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined });
+            if (blocker && flag('force')) forcedByPerson(item, `verdict ${verdict} before the steps were done`);
             // every return names the criteria it is about, and each gets its source step (plan 2.8)
             if (verdict === 'REWORK') for (const id of list(opt('criterion'))) {
                 const o = await traceOrigin(item, id, { from: 'return', foundAt: judging });
@@ -775,7 +834,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (blocker.length) fail(`flow judge: steps not done yet: ${blocker.map((s) => `${s.id} (${s.status})`).join(', ')}`);
             const mine = ofItem(events(), item);
             // what only a person can judge is asked first, before any long check runs, and once
-            const userCriteria = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => /^\[(user|look)\]$/.test(String(c.check ?? '').trim()));
+            const userCriteria = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => parseCheck(c.check)?.user);
             const granted = new Set(mine.filter((e) => e.kind === 'approval' && e.by).map((e) => e.what));
             const toConfirm = userCriteria.filter((c) => !granted.has(`criterion:${c.id}`));
             say({ kind: 'step.start', item, step: step.id, agent: 'facet', mode: 'JUDGE' });
@@ -793,7 +852,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fixes.push({ agent: 'red-first-specifier', mode: 'spec-gap' });
             } else if (!(await runCheck(item, red.check)).ok) fixes.push({ agent: 'slice-builder', mode: 'false-green' });
             // the project's own checks, as registered (facet.json fix.checks narrows them)
-            for (const name of (project.fix?.checks ?? checkNames()).filter((n) => n !== red?.check)) if (!(await runCheck(item, name)).ok && !fixes.some((f) => f.agent === 'slice-builder')) fixes.push({ agent: 'slice-builder', mode: 'regression' });
+            for (const name of (project.fix?.checks ?? checkNames()).filter((n) => n !== red?.check)) if (!(await settledCheck(item, name)).ok && !fixes.some((f) => f.agent === 'slice-builder')) fixes.push({ agent: 'slice-builder', mode: 'regression' });
             say({ kind: 'step.end', item, step: step.id, agent: 'facet', status: 'DONE' });
             const verdict = fixes.length ? 'REWORK' : 'PASS';
             say({ kind: 'verdict', item, verdict, fixes, scores: {}, by: 'facet' });
@@ -843,6 +902,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const base = ofItem(ev, item).find((e) => e.kind === 'item.open')?.base;
             const commits = base ? (spawnSync('git', ['rev-list', '--abbrev-commit', `${base}..HEAD`], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean) : [];
             say({ kind: 'item.close', item, commit: opt('commit') ?? commits[0], commits, level: verdictOnItem.level });
+            const proxied = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => String(c.proxy ?? '').trim());
+            if (proxied.length) console.log(`checked by proxy — the tools measured something else than what was seen:\n${proxied.map((c) => `  ${c.id}: ${c.text} — measured: ${c.proxy}`).join('\n')}`);
             // what the agents noticed beyond the task, for the person who closes it (plan 2.12)
             const noticedHere = tensionsOf(events(), item);
             if (noticedHere.length) console.log(`${item}: ${noticedHere.length} tension(s) recorded by the agents — read them:\n${renderTensions(noticedHere)}`);
@@ -898,7 +959,22 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         },
     };
 
+    /** Plan 3.5: what each agent reads on every call — its definition and its composed rules — with the rules the record calls weak. */
+    const surfaceOfAgents = () => {
+        const facets = allFacets();
+        const verdicts = new Map(diagnose(exposures(events(), { ledgerOf, facets }), facets).map((r) => [r.facet, r.verdict]));
+        const roles = loadouts().roles ?? {};
+        return Object.entries(roles).flatMap(([agent, role]) => Object.keys(role.phases ?? {}).map((phase) => {
+            const lo = loadoutPicks(loadouts(), agent, phase);
+            const rules = compose(resolvePicks(skills(), lo.picks).facets, { budget: lo.budget }).used;
+            const file = [path.join(CWD, '.claude', 'agents', `${agent}.md`), path.join(KIT, 'agents', `${agent}.md`)].find((f) => fs.existsSync(f));
+            return agentSurface({ agent, phase, definition: file ? fs.readFileSync(file, 'utf-8') : '', rules, verdicts });
+        }));
+    };
+
     return {
+        surfaceOfAgents,
+        flowNames: () => Object.keys(flow),
         evidence,
         flow() {
             if (!flow[positional[0]]) fail(`flow: ${Object.keys(flow).join(' | ')}`);
@@ -1094,7 +1170,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!wanted.length) fail('check: configure "facetkit": { "govern": { "checks": { "name": "command" } } } or an extension with checks');
             let failed = 0;
             for (const name of wanted) {
-                const { ok } = await runCheck(item, name);
+                const { ok } = await settledCheck(item, name);
                 if (!ok) failed++;
             }
             process.exit(failed ? 1 : 0);

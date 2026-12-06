@@ -26,7 +26,7 @@ Evidence recorded **before the last producing step ended** is stale and does not
 - `check` — a registered tool with a threshold (`unit`, `scene_checks terrain.holes = 0`), or `[user]` when only the requester can judge;
 - `by` — the step that must make it true. An optional `chain` names where the value comes from, source first.
 
-The gate refuses a criterion with neither a check nor `[user]`, and more than three `[user]` criteria. It is applied by `facet criteria check`, and by `flow end` of any step whose handoff carries the block. `facet criteria approve --by <person>` records the list with its hash. Changing the list afterwards needs a new approval: `facet criteria check` exits 1 while the brief differs from the approved list. Registered tools are the configured `govern.checks`, the tools that record their own evidence (`scan`, `trace`, `accept`, `mutate`, `neighbours`), and `criteriaTools` in the project settings.
+The gate refuses a criterion with neither a check nor `[user]`, and more than three `[user]` criteria. A criterion whose tool measures something else than what the requester saw says so — `"proxy": "the tip box and the highlight box do not overlap in the DOM"` — and a list with a proxy needs a criterion the requester judges for the complaint itself; `flow close` lists what was checked by proxy. It is applied by `facet criteria check`, and by `flow end` of any step whose handoff carries the block. `facet criteria approve --by <person>` records the list with its hash. Changing the list afterwards needs a new approval: `facet criteria check` exits 1 while the brief differs from the approved list. Registered tools are the configured `govern.checks`, the tools that record their own evidence (`scan`, `trace`, `accept`, `mutate`, `neighbours`), and `criteriaTools` in the project settings.
 
 ## The echo of understanding (0.8)
 
@@ -244,6 +244,8 @@ A check may carry its own limit and say how far it got when the limit cuts it of
 
 The limit is kept even when a process that left the group (a browser in its own session) holds the output open: after a short grace the run is over, exit 124. A run cut off records `timed out after N s: P passed, F failed so far` — information, never a pass.
 
+A failure the machine caused is told from one the product caused only with evidence. With `"settle": 3` in a check, a run cut off by its limit or run on a machine busier than its CPUs (the load is in every run's ledger entry) is run again alone three times once the load falls under half the CPUs (`quietWait`, 600 s at most). Passing every time records `env.flake` — among the board's anomalies, not a waiver — and the passing runs are the evidence; failing alone once keeps the failure as the product's. A failure on a quiet machine is never retried: that is a flaky test, and it is the product's.
+
 A full run a person made on an idle machine comes in without spending the agents' budget:
 
 ```bash
@@ -252,6 +254,16 @@ facet evidence import accept --log full.log --exit 0 --by ann --note "idle machi
 
 It is refused for another commit than the working tree's, for uncommitted changes to tracked files, and for an agent's name. It is recorded with the receipt of the registered command and the hash of the log (kept in the item's folder), as isolation `declared:<name>` — a person's statement, not an independent witness.
 
+## Surface (0.9)
+
+The kit grew a command or a rule each time something went wrong; `facet surface` shows what a project actually uses of it, and what each agent reads on every call.
+
+```
+facet surface [--days 90] [--json]
+```
+
+- **Commands**: each call is counted as its name (and the subcommand of `flow`, `proof`, `cost`, …) and the day — no arguments, no item, no path. The count lives in the user's data folder — `%LOCALAPPDATA%\facetkit\usage\` on Windows, `~/.local/share/facetkit/usage/` elsewhere (`FACETKIT_DATA` names another) — one file per project, named by a hash of its place (the git common folder, so every worktree counts together; the folder itself without git, as the domains' are). Never in a working tree, a change set or a commit; it survives a new clone; in CI nothing is counted; `"usage": false` turns it off. It is not evidence: unsigned, never read by a gate. Nothing is sent anywhere — `facet surface --json` is a file a person may pass on. Commands never called are listed: candidates for "experimental" in the README, removed only in 2.5 (P3).
+- **Agents**: for each role and phase of the loadouts, the words of the definition and of the composed rules, and how many of those words are in rules the record calls ignored or without effect (the diagnosis of `facet skills`). A weak rule is changed by a person after a trial (plan 3.6), not removed here.
 ## The watch over a running step (0.9)
 
 A step is watched by what it does, not by what its agent says: a journal event of the item, a command started or finished (`facet run` and `facet check` write both to the item's ledger), a file the step changed. A command inside its time limit whose process is alive counts as activity for as long as it runs. Thirty minutes of nothing turns the step red:

@@ -9,6 +9,10 @@ sys.path.insert(0, SCRIPTS)
 import vizcore
 import vizflow
 import receipt
+import tempfile as _tempfile
+# FacetKit 0.9: the engines count their commands in the user's data folder; the tests count in their own
+os.environ.setdefault("FACETKIT_DATA", _tempfile.mkdtemp(prefix="facetkit-data-"))
+os.environ.pop("CI", None)
 
 
 def stamped(results, tool="img_digest.py"):
