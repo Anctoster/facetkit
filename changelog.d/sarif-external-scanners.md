@@ -1,0 +1,2 @@
+### Added
+- **External scanners' reports** (plan 3.2). `facet scan --import <file.sarif> [--kind K]` reads a SARIF 2.1 log — gitleaks, osv-scanner, semgrep, trivy and others — into the evidence `scan:<kind>` (secrets, dependencies, code; told by the tool's name, or named), bound to the current sources, with the report's hash. `govern.scan.required` makes each kind a rule at L1: no fresh report of that kind, or a finding at a blocking level (`blockOn`, `["error"]`), and the rule is not met. A file that is not SARIF 2.1 is refused.

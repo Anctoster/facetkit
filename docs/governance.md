@@ -160,6 +160,19 @@ Every piece of evidence records how far the process that measured it was kept fr
 
 "Observed" means what the environment says about itself: a `CI` variable can be set by hand. Where that matters, ask for a witness in CI (its record is signed) rather than for an isolation value.
 
+## External scanners (0.9)
+
+The kit's own scan reads a change for secrets, forbidden paths, dangerous commands and injected instructions. Dependencies, secrets anywhere in the history and code analysis belong to tools made for them; their SARIF 2.1 reports come in as evidence of a kind:
+
+```bash
+gitleaks detect --report-format sarif --report-path reports/gitleaks.sarif
+osv-scanner scan --format sarif --output reports/osv.sarif .
+facet scan --import reports/gitleaks.sarif --item P12        # scan:secrets — the kind told by the tool's name
+facet scan --import reports/osv.sarif --item P12             # scan:dependencies
+```
+
+`"govern": { "scan": { "required": ["secrets", "dependencies"] } }` makes each kind a rule at L1: it passes only on a report of that kind for the current sources with no blocking finding (`blockOn`, `["error"]` by default). A kind without a fresh report is not a pass. `--kind` names the kind when the tool's name does not tell it; `scan.tools` maps more tools. The report's hash is kept with the evidence. The scanners are steps of your CI, not dependencies of the kit.
+
 ## Waivers and approvals
 
 - `facet waive <rule> --reason "…" --by <person>` records a human decision to close despite a failed rule. The gate opens; the level does not rise; the waiver appears in the attestation and in `facet trust`.
