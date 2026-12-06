@@ -81,3 +81,13 @@ console.log(JSON.stringify({ result: 'one slice, green\\nDONE', usage: { input_t
     assert.deepEqual(ev.filter((e) => e.kind === 'verdict').map((e) => e.verdict), ['PASS'], 'the tool judged; drive did not');
     assert.equal(ev.find((e) => e.kind === 'drive').tokens, 1500);
 });
+
+test('drive: the rules file the start printed replaces the role\'s usual rules', async () => {
+    const prompts = [];
+    let k = 0;
+    const facet = (args) => ({ code: 0, out: args[1] === 'start' ? 'rules for this step (give the agent this file instead of its usual one): .work/A/rules-build.md\nA / build started' : '' });
+    const read = (key) => ({ 'definition:slice-builder': '# builder', 'file:.work/A/rules-build.md': 'Do: the capped rules.', 'rules:slice-builder.build': 'Do: the usual rules.' })[key] ?? null;
+    await drive({ item: 'A', facet, read, maxSteps: 1, next: () => (k++ ? { action: 'ask', question: 'x' } : { action: 'call', step: 'build', agent: 'slice-builder', phase: 'build' }), call: async ({ prompt }) => (prompts.push(prompt), { text: 'DONE', tokens: 1 }) });
+    assert.match(prompts[0], /Do: the capped rules\./);
+    assert.doesNotMatch(prompts[0], /the usual rules/);
+});

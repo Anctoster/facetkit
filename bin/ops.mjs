@@ -1829,13 +1829,22 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                     : kind === 'proof' ? path.join(work, name, 'proof.md') : null;
                 return file && fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
             };
+            const readAny = (key) => {
+                if (key.startsWith('file:')) {
+                    // the rules file `flow start` printed: read only inside the project
+                    const file = path.resolve(CWD, key.slice(5));
+                    const rel = path.relative(CWD, file);
+                    return !rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+                }
+                return read(key);
+            };
             const nextOf = () => {
                 const state = itemState(events(), item);
                 if (!state) return null;
                 const n = upcoming(item);
                 return { ...n, verdict: Boolean(state.steps.find((s) => s.id === n.step)?.verdict) };
             };
-            const r = await driveLoop({ item, facet: facetRun, call, read, next: nextOf, budget: opt('budget') ? Number(opt('budget')) : project.drive?.budget ?? null, maxSteps: Number(opt('max-steps', project.drive?.maxSteps ?? 20)), log: (l) => console.log(l) });
+            const r = await driveLoop({ item, facet: facetRun, call, read: readAny, next: nextOf, budget: opt('budget') ? Number(opt('budget')) : project.drive?.budget ?? null, maxSteps: Number(opt('max-steps', project.drive?.maxSteps ?? 20)), log: (l) => console.log(l) });
             say({ kind: 'drive', item, steps: r.steps.length, tokens: r.tokens, stop: r.stop, why: r.why.slice(0, 300) });
             console.log(`\n${r.stop === 'done' ? 'DONE' : r.stop === 'close' ? 'CLOSE' : r.stop === 'person' ? 'ASK THE USER' : 'STOPPED'}: ${r.why}\n${r.steps.length} step(s), ${r.tokens} agent tokens, none spent on coordination`);
             if (!['done', 'close'].includes(r.stop)) process.exitCode = r.stop === 'person' ? 2 : 3;
