@@ -20,7 +20,7 @@
 //   facet note "done …; next …"                      a checkpoint in the running step
 //   facet mem add|recall|list|retire                 memory tied to territory, anchored and earned
 //   facet cost import TRANSCRIPT… | report           where the tokens went
-//   facet eval matrix|compare|snapshot|replay|judge  agents × models, from real work and replays
+//   facet eval matrix|compare|routes|snapshot|replay|judge  agents × models, from real work and replays; routes: what the record would choose
 //   facet retro report|signal|adopt|hindsight        beliefs, proposals, late evidence
 //   facet plan [next] [--write FILE]                 sessions and forecast
 //   facet timeline [--item ID] · facet journal       what happened; is the history intact
@@ -30,6 +30,7 @@
 //   facet skill report|coverage|modes                which rules work, why, and what to do about each
 //   facet intel design|start|stop|report|size        controlled trials of a facet: presence, wording, model, position
 //   facet evolve scan|list|test|adopt|reject         recurring mistakes → diagnosed rules → tested changes → a person's decision
+//   facet evolve incidents|replay|confirm|revert    the short loop: replay a candidate on the incidents it claims to fix (plan 3.6)
 //   facet hypo new|list · learn [apply --by N|retire ID]      predictions the journal can refute; what was learned from them
 //   facet trustgraph [--item ID] · heal [scan|apply|undo KEY]  who and what a result rests on; own weak points and their repair
 //   facet economy [--role AGENT --phase PHASE --risk R]       what each rule, agent and check costs and returns
