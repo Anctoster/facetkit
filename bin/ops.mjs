@@ -49,7 +49,7 @@ import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage,
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
 import { checkGates, pilotMetrics, renderGates } from '../lib/pilot.mjs';
 import { agentSurface } from '../lib/surface.mjs';
-import { kindOf, readSarif, requiredScanRules } from '../lib/sarif.mjs';
+import { kindOf, readSarif, requiredScanRules, scanExceptions } from '../lib/sarif.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
 import { anomalies, timeline } from '../lib/observe.mjs';
 import { beliefs, hindsight, proposals, renderBeliefs, reviewChanges, signals } from '../lib/retro.mjs';
@@ -489,9 +489,20 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         return last;
     };
     const baseOf = (item) => ofItem(events(), item).find((e) => e.kind === 'item.open')?.base ?? 'HEAD';
+    /**
+     * Plan 3.3: the exceptions to the scan a person recorded — a finding's kind and place, a reason, a name and an end.
+     * Active: not expired, for this item or the whole project; the latest per kind and place counts.
+     */
+    const scanWaivers = (item) => scanExceptions(events(), item);
     const runScan = (item) => {
         const r = scan(CWD, { ref: baseOf(item), forbidden: govern.forbidden ?? ['.env', '**/.env', '**/*.pem', '**/id_rsa*'], ignore: govern.scanIgnore ?? [], runs: ledgerOf(item), stores: [path.relative(CWD, path.join(work, item)), ...(govern.stores ?? [])] });
-        say({ kind: 'evidence', item, name: 'scan', ok: r.blocking === 0, value: r.findings.length, ...bound(item, 'scan'), approvals: r.approvals, ...(r.partial ? { partial: true, notScanned: r.notScanned } : {}), detail: r.findings.slice(0, 5).map((f) => `${f.kind} ${f.where}`).join('; ') || undefined });
+        // a blocking finding a person excepted, by kind and place, until its end — counted apart, never silently
+        const active = scanWaivers(item).filter((w) => w.active);
+        const covered = (f) => f.severity === 'block' && f.kind !== 'allow-outside-ignore' && active.find((w) => w.finding === f.kind && (f.where === w.where || f.where.startsWith(`${w.where}:`)));
+        const waived = r.findings.filter(covered).map((f) => ({ kind: f.kind, where: f.where, by: covered(f).by, expires: covered(f).expires }));
+        r.blocking -= waived.length;
+        r.waived = waived;
+        say({ kind: 'evidence', item, name: 'scan', ok: r.blocking === 0, value: r.findings.length, ...bound(item, 'scan'), approvals: r.approvals, ...(waived.length ? { waived } : {}), ...(r.partial ? { partial: true, notScanned: r.notScanned } : {}), detail: r.findings.slice(0, 5).map((f) => `${f.kind} ${f.where}`).join('; ') || undefined });
         return r;
     };
     const pickModel = (step, state) => {
@@ -927,6 +938,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const base = ofItem(ev, item).find((e) => e.kind === 'item.open')?.base;
             const commits = base ? (spawnSync('git', ['rev-list', '--abbrev-commit', `${base}..HEAD`], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean) : [];
             say({ kind: 'item.close', item, commit: opt('commit') ?? commits[0], commits, level: verdictOnItem.level });
+            const excepted = ofItem(events(), item).filter((e) => e.kind === 'evidence' && e.name === 'scan').at(-1)?.waived ?? [];
+            if (excepted.length) console.log(`closed with exceptions to the scan:\n${excepted.map((w) => `  ${w.kind} at ${w.where} — by ${w.by}, until ${w.expires.slice(0, 10)}`).join('\n')}`);
             const proxied = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => String(c.proxy ?? '').trim());
             if (proxied.length) console.log(`checked by proxy — the tools measured something else than what was seen:\n${proxied.map((c) => `  ${c.id}: ${c.text} — measured: ${c.proxy}`).join('\n')}`);
             // what the agents noticed beyond the task, for the person who closes it (plan 2.12)
@@ -1174,6 +1187,26 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         },
         // ---- quality and governance ----------------------------------------------------------
         scan() {
+            // plan 3.3: an exception to the scan is a record — kind, place, reason, a person, an end
+            if (positional[0] === 'waive') {
+                const [, kind, where] = positional;
+                if (!kind || !where) fail('scan waive: facet scan waive <finding kind> <path[:line]> --reason "…" --by NAME --expires YYYY-MM-DD [--project]');
+                if (kind === 'allow-outside-ignore') fail('scan waive: the allow marker outside an ignored path is not excepted — move the file under govern.scanIgnore or remove the marker');
+                const by = opt('by');
+                if (!by || new Set(flowDef.steps.map((x) => x.agent).filter(Boolean)).has(by)) fail('scan waive: --by names the person who accepts it — not an agent');
+                if (!opt('reason')) fail('scan waive: --reason — why this finding is not a problem here');
+                const end = Date.parse(opt('expires') ?? '');
+                const most = Number(govern.scan?.waiverDays ?? 180);
+                if (!Number.isFinite(end) || end <= Date.now() || end > Date.now() + most * 86400000) fail(`scan waive: --expires YYYY-MM-DD, in the future and at most ${most} days ahead — an exception ends`);
+                const whole = flag('project');
+                const item = whole ? null : theItem();
+                say({ kind: 'scan.waiver', item: item ?? undefined, scope: whole ? 'project' : 'item', finding: kind, where: where.replace(/\\/g, '/'), reason: opt('reason'), by, expires: new Date(end).toISOString() });
+                return void console.log(`excepted until ${opt('expires')}: ${kind} at ${where} — ${whole ? 'for the whole project' : `for ${item}`}, by ${by}. The next scan counts it apart, and the close lists it.`);
+            }
+            if (positional[0] === 'waivers') {
+                const rows = scanWaivers(theItem(false));
+                return void console.log(rows.length ? rows.map((w) => `${w.active ? '  ' : '✗ '}${w.finding.padEnd(18)} ${w.where.padEnd(32)} ${w.scope === 'project' ? 'project' : w.item}  by ${w.by}  until ${w.expires.slice(0, 10)}${w.active ? '' : ' (expired: no longer counts)'}  — ${w.reason}`).join('\n') : 'no exceptions to the scan');
+            }
             // plan 3.2: a SARIF 2.1 report of an external scanner, as the evidence of its kind for this item and these sources
             if (opt('import')) {
                 const item = theItem();
@@ -1198,8 +1231,11 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             const item = theItem(false);
             const r = item ? runScan(item) : scan(CWD, { ref: opt('ref', 'HEAD'), forbidden: govern.forbidden ?? ['.env', '**/.env', '**/*.pem', '**/id_rsa*'], ignore: govern.scanIgnore ?? [], stores: govern.stores ?? [] });
-            console.log(`scan${r.partial ? ' PARTIAL' : ''}: ${r.files} changed file(s) · ${r.findings.length} finding(s) · ${r.blocking} blocking${r.notScanned ? ` · ${r.notScanned} not scanned` : ''}${r.approvals.length ? ` · needs approval: ${r.approvals.join(', ')}` : ''}`);
-            for (const f of r.findings) console.log(`  ${f.severity.padEnd(7)} ${f.kind.padEnd(15)} ${f.where}  ${f.what}`);
+            console.log(`scan${r.partial ? ' PARTIAL' : ''}: ${r.files} changed file(s) · ${r.findings.length} finding(s) · ${r.blocking} blocking${r.waived?.length ? ` · ${r.waived.length} excepted` : ''}${r.notScanned ? ` · ${r.notScanned} not scanned` : ''}${r.approvals.length ? ` · needs approval: ${r.approvals.join(', ')}` : ''}`);
+            for (const f of r.findings) {
+                const w = r.waived?.find((x) => x.kind === f.kind && x.where === f.where);
+                console.log(`  ${(w ? 'excepted' : f.severity).padEnd(8)} ${f.kind.padEnd(15)} ${f.where}  ${f.what}${w ? `  (by ${w.by} until ${w.expires.slice(0, 10)})` : ''}`);
+            }
             // 1: something blocks; 2: nothing blocks, but part of the change was not read — absence of findings is not a pass
             process.exit(r.blocking ? 1 : r.partial ? 2 : 0);
         },
