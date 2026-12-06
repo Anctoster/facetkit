@@ -78,6 +78,10 @@ In the domains, arch-flow and viz-flow apply the same gates when a working step 
 - **A2, an asymmetric charge.** When a step ends, the statuses its handoff gives its criteria (H9) are kept in the `step.end` event. In the trust graph, a criterion the step reported `blocked` or `partial` with a reason charges nothing: saying what is not done is the behaviour wanted. One it reported `done` that a check then refuted is a false "done" and charges twice a plain return.
 - **A5, no rating in an agent's context.** `facet audit` reads the definitions of agents (`agents/`, `.claude/agents/`, the domains'), the loadouts and the handoff templates. It reports any trust score, share of trust or rating there as an error: an agent that reads its own number writes for the number. Text in backticks (commands, names) is left out.
 
+## Principle A3: the inspector measures first (0.9)
+
+The inspector re-runs the checks before it opens the producers' handoffs, and says so: `facet flow measured --item ID` inside its proof step, refused while nothing was measured in that run (no evidence, no command). Its verdict is then checked against it: without `measured` in the judging run, `govern.measureFirst` decides — `"warn"` (default) records the verdict with `unmeasured: true`, `"on"` refuses it (a person may still `--force --by NAME --reason …`), `"off"` says nothing. A verdict the tool reaches itself (`flow judge`) needs none. At high risk (`risk: "high"` in the routing file) the judging step runs on a model none of the item's producers used: the same model repeats the same blind spots.
+
 ## The source of a finding (0.8)
 
 Every return, remark and defect is traced to the step it came from, per criterion. The trace runs on its own on `facet flow verdict REWORK --fix … --criterion A3`; for a remark or a defect after acceptance, run `facet origin --criterion A3 --from human|defect`. The rules, in order:

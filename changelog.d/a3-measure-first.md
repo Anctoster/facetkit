@@ -1,0 +1,2 @@
+### Added
+- **The inspector measures first** (plan 3.8, A3). `facet flow measured --item ID`, inside the judging step and only after something was measured in that run, marks the moment the inspector may open the producers' handoffs; the proof-inspector's instructions now say so. A verdict without it is recorded `unmeasured` (`govern.measureFirst: "warn"`, the default) or refused (`"on"`). At high risk the judging step runs on a model that none of the item's producers used.

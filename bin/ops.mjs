@@ -523,7 +523,21 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const healed = step.agent ? overrides(events()).models[step.agent] : null; // a weak agent on probation one model up (facet heal)
         const ladder = flowDef.ladder ?? [];
         if (healed && !ext && ladder.indexOf(healed) > ladder.indexOf((r ?? base).model)) return { model: healed, reason: 'on probation one model up: its record on the smaller model was weak (facet heal)' };
-        return ext ? { model: ext, reason: 'extension' } : (r ?? { model: base.model, reason: base.escalated ? 'one step up after repeated failure' : 'configured' });
+        const chosen = ext ? { model: ext, reason: 'extension' } : (r ?? { model: base.model, reason: base.escalated ? 'one step up after repeated failure' : 'configured' });
+        return otherThanProducers(step, state, chosen);
+    };
+    // A3 (plan 3.8): at high risk the judge does not share a model with the work it judges — the same model repeats the same blind spots
+    const otherThanProducers = (step, state, chosen) => {
+        const opened = ofItem(events(), state.item).find((e) => e.kind === 'item.open') ?? {};
+        const risk = opened.risk ?? routing()[state.item]?.risk ?? null;
+        if (!step.verdict || risk !== 'high' || !chosen.model) return chosen;
+        const judges = new Set(state.steps.filter((s) => s.verdict).map((s) => s.id));
+        const producers = new Set(ofItem(events(), state.item).filter((e) => e.kind === 'step.start' && !judges.has(e.step) && e.model).map((e) => e.model));
+        if (!producers.has(chosen.model)) return chosen;
+        const ladder = flowDef.ladder ?? [];
+        const i = ladder.indexOf(chosen.model);
+        const other = [...ladder.slice(i + 1), ...ladder.slice(0, Math.max(i, 0)).reverse()].find((m) => !producers.has(m));
+        return other ? { model: other, reason: `high risk: the work was done on ${[...producers].join(', ')} — the judge runs on another model (A3)` } : chosen;
     };
 
     // ---- what the record says about the team itself ---------------------------------------------
@@ -845,6 +859,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const verdict = positional[1];
             if (!['PASS', 'REWORK'].includes(verdict)) fail('flow verdict: facet flow verdict PASS|REWORK [--fix agent,agent] [--score agent=8,agent=7]');
             if (verdict === 'REWORK' && !list(opt('fix')).length) fail('flow verdict: REWORK needs --fix <agent,…> — a rework without an owner is nobody\'s');
+            const judgingStep = itemState(events(), item)?.steps.filter((s) => s.verdict && s.status === 'done').at(-1) ?? null;
+            const judging = judgingStep?.id ?? null;
+            // A3 (plan 3.8): the inspector measures before it reads what the producers say — a verdict without `flow measured` in its run
+            const measuredFirst = !judgingStep || judgingStep.auto || ofItem(events(), item).some((e) => e.kind === 'measured' && e.step === judging && e.at >= (judgingStep.startedAt ?? ''));
+            const measureMode = govern.measureFirst ?? 'warn';
+            if (!measuredFirst && measureMode === 'on' && !flag('force')) fail(`flow verdict: ${judging} recorded no measurement before its verdict — the inspector runs the checks and \`facet flow measured --item ${item}\` before it reads the handoffs (A3)`);
+            if (!measuredFirst && measureMode !== 'off') console.log(`note: ${judging} gave its verdict without \`flow measured\` first — recorded as unmeasured (A3; govern.measureFirst "on" refuses it)`);
             const blocker = verdictBlocker(itemState(events(), item));
             if (blocker && !flag('force')) fail(`flow verdict: ${blocker}`);
             const scores = Object.fromEntries(list(opt('score')).map((s) => [s.split('=')[0], Number(s.split('=')[1])]));
@@ -859,9 +880,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 const h1 = receiptProblems(approvedCriteria(events(), item)?.criteria ?? [], latestEvidence(item), { commands: Object.fromEntries(checkNames().map((n) => [n, commandOf(n)])), builtin: BUILTIN_EVIDENCE, hash: (c) => sha256(c, 16) });
                 if (h1.length) fail(`flow verdict: PASS rests on OKs without a valid receipt\n${h1.map((p) => `  ✗ ${p.kind} ${p.what} — ${p.fix}`).join('\n')}`);
             }
-            const judging = itemState(events(), item)?.steps.filter((s) => s.verdict && s.status === 'done').at(-1)?.id ?? null;
             checkForceBy();
-            say({ kind: 'verdict', item, verdict, fixes, scores, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined });
+            say({ kind: 'verdict', item, verdict, fixes, scores, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined, unmeasured: (!measuredFirst && measureMode !== 'off') || undefined });
             if (blocker && flag('force')) forcedByPerson(item, `verdict ${verdict} before the steps were done`);
             // every return names the criteria it is about, and each gets its source step (plan 2.8)
             if (verdict === 'REWORK') for (const id of list(opt('criterion'))) {
@@ -871,6 +891,18 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             console.log(`${item}: ${verdict}\n\n${describe(upcoming(item))}`);
         },
         /** judge [--item ID]: the verdict of a fix (plan 3.4a) — the tool re-runs the red check and the project's checks; no agent judges, none of the producers does. */
+        /** measured [--item ID]: the inspector has re-run the checks itself and only now opens the producers' handoffs (plan 3.8, A3). */
+        measured() {
+            const item = theItem();
+            const state = itemState(events(), item);
+            const step = state?.steps.find((s) => s.verdict && s.status === 'running') ?? fail(`flow measured: no judging step of ${item} is running — it is recorded inside the inspector's run, after its checks`);
+            const mine = ofItem(events(), item).filter((e) => e.at >= (step.startedAt ?? ''));
+            const checks = [...new Set(mine.filter((e) => e.kind === 'evidence').map((e) => e.name))];
+            const runs = ledgerOf(item).filter((r) => r.kind === 'run' && r.at >= (step.startedAt ?? ''));
+            if (!checks.length && !runs.length) fail(`flow measured: nothing was measured in this run of ${step.id} — run the checks first (facet check …, facet run -- …), then record it`);
+            say({ kind: 'measured', item, step: step.id, agent: step.agent, checks: checks.length ? checks : undefined, runs: runs.length });
+            console.log(`${item}/${step.id}: measured (${checks.length ? checks.join(', ') : `${runs.length} command(s)`}). Now read the handoffs and the code.`);
+        },
         async judge() {
             const item = theItem();
             const state = itemState(events(), item);
