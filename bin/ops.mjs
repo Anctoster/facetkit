@@ -15,6 +15,7 @@ import { closedItems, epochOf, forceUnlock, holderOf, isSegmented, ofItem, openI
 import { benchmarkReport, regressions, renderBenchmark, reportProblems, runBenchmark, trend } from '../lib/benchmark.mjs';
 import { analyse, assertAblatable, assign, loadExperiments, newExperiment, renderAnalysis, saveExperiment, unitOf } from '../lib/experiments.mjs';
 import { designFor, diagnosePattern, loadProposals, mayAdopt, patterns, propose, renderProposals, saveProposal } from '../lib/evolve.mjs';
+import { budgetCheck, incidentOf, loadIncidents, mayMove, probation, replayPrompt, replaysOf, replayVerdict, revertProposal, saveIncident } from '../lib/incidents.mjs';
 import { curriculum, faded, lessonFrom, loadLessons, recallLessons, renderLessons, saveLessons } from '../lib/cognition.mjs';
 import { allocate, hire, itemsClosed, priceFacets, renderEconomy, reworkCost } from '../lib/economy.mjs';
 import { followUp, overrides, plan as healPlan, renderHeal, weaknesses } from '../lib/heal.mjs';
@@ -233,7 +234,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const model = ofItem(ev, item).filter((e) => e.kind === 'step.start' && e.step === found.step).at(-1)?.model ?? null;
         const e = { kind: 'origin', item, criterion: id, from, step: found.step, agent: toolDefect ? null : (source?.agent ?? null), model, tool: toolDefect ?? undefined, method: found.method, cause: cause ?? found.cause, link: found.link, charged: toolDefect ? false : found.charged, foundAt: foundAt ?? undefined, delay: delayOf(steps, found.step, foundAt) };
         say(e);
-        return { ...e, why: found.why };
+        // plan 3.6: a measured or chained source becomes an incident the quality loop can replay — core items only, where the snapshot is a git ref
+        const incident = !domain ? incidentOf(e, { criterion, command: cmd, snapshot: found.step ? snapshotRef(CWD, { item, step: found.step }) : null }) : null;
+        if (incident) saveIncident(CWD, incident);
+        return { ...e, why: found.why, incident: incident?.id };
     };
     // the latest evidence per name for an item, and the configured command of each check
     const latestEvidence = (item) => Object.fromEntries(ofItem(events(), item).filter((e) => e.kind === 'evidence').map((e) => [e.name, e]));
@@ -1774,6 +1778,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 const found = patterns(events());
                 const diagnoses = found.flatMap((pt) => diagnosePattern(pt, events(), allFacets(), { ledgerOf }));
                 const fresh = propose(diagnoses, all);
+                // probation: a change that went in and still sees its cause twice is proposed for revert
+                for (const p of all) {
+                    const pr = probation(p, events(), { patternsOf: patterns });
+                    const r = pr?.revert ? revertProposal(p, pr.items, [...all, ...fresh]) : null;
+                    if (r) fresh.push(r);
+                }
                 for (const p of fresh) saveProposal(CWD, p);
                 console.log(`${found.length} recurring cause(s) in the last closed items; ${fresh.length} new proposal(s)\n${renderProposals(fresh)}`);
                 return;
@@ -1792,9 +1802,75 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 }
                 return;
             }
+            if (sub === 'incidents') {
+                const list = loadIncidents(CWD);
+                const reps = replaysOf(events());
+                return void console.log(list.length ? list.map((i) => `${i.id}  ${i.agent} at ${i.item}/${i.step} — ${i.criterion ?? '?'} (${i.method}, ${i.cause})${reps.filter((r) => r.incident === i.id).map((r) => `\n    ${r.loadout}: ${replayVerdict(r.runs).why}`).join('')}`).join('\n') : 'no incidents: they are made when a return is traced to a measured source step (facet flow verdict REWORK --criterion …)');
+            }
+            if (sub === 'replay') {
+                // plan 3.6: the source step again, from its snapshot, with the candidate rules — twice; fixed only when both pass
+                const inc = loadIncidents(CWD).find((i) => i.id === positional[1]) ?? fail(`evolve replay: no incident "${positional[1] ?? ''}" (facet evolve incidents)`);
+                const rulesFile = opt('loadout') ?? fail('evolve replay: --loadout <file with the candidate rules>');
+                const rules = fs.readFileSync(path.resolve(CWD, rulesFile), 'utf-8');
+                // the check is the one configured now, by name — never a command read back from the incident file, which anyone could have edited
+                const tool = inc.check ? parseCheck(inc.check)?.tool : null;
+                const checkCmd = tool ? commandOf(tool) : null;
+                if (!checkCmd) fail(`evolve replay: ${inc.id} checks "${inc.check ?? '?'}", which is not a configured check (govern.checks)`);
+                const runs = Number(opt('runs', 2));
+                const agentCmd = opt('agent-cmd') ?? project.evolve?.agent ?? 'claude -p --model {model} < {prompt}';
+                const proposal = opt('proposal') ? all.find((p) => p.id === opt('proposal')) ?? fail(`evolve replay: no proposal "${opt('proposal')}"`) : null;
+                const results = [];
+                for (let n = 1; n <= runs; n++) {
+                    const r = replaySetup(CWD, { item: inc.item, step: inc.step, model: `inc-${Date.now().toString(36)}-r${n}`, workDir: work, workName: path.relative(CWD, work) });
+                    if (!r.ok) fail(`evolve replay: ${r.reason}`);
+                    try {
+                        const prompt = path.join(r.dir, '.facet-replay-prompt.md');
+                        fs.writeFileSync(prompt, replayPrompt(inc, rules));
+                        const cmd = agentCmd.replaceAll('{prompt}', JSON.stringify(prompt)).replaceAll('{model}', inc.model ?? 'sonnet').replaceAll('{dir}', JSON.stringify(r.dir));
+                        spawnSync(cmd, { cwd: r.dir, shell: true, stdio: 'inherit', env: commandEnv(), timeout: Number(opt('timeout', 1800)) * 1000 });
+                        fs.rmSync(prompt, { force: true });
+                        const check = spawnSync(checkCmd, { cwd: r.dir, shell: true, encoding: 'utf-8', env: commandEnv(), timeout: 600000 });
+                        const passed = check.status === 0;
+                        say({ kind: 'replay', incident: inc.id, loadout: path.relative(CWD, path.resolve(CWD, rulesFile)).split(path.sep).join('/'), proposal: proposal?.id, run: n, passed });
+                        results.push({ run: n, passed });
+                        console.log(`run ${n}: ${passed ? 'criterion holds' : `criterion fails (exit ${check.status})`}`);
+                    } finally {
+                        spawnSync('git', ['worktree', 'remove', '--force', r.dir], { cwd: CWD });
+                        fs.rmSync(r.dir, { recursive: true, force: true });
+                    }
+                }
+                const v = replayVerdict(results, { need: Math.min(2, runs) });
+                if (proposal && v.fixed) {
+                    const m = mayMove(proposal, 'replayed');
+                    if (m.ok) saveProposal(CWD, { ...proposal, status: 'replayed', replay: { fixed: true, incident: inc.id, loadout: rulesFile, at: new Date().toISOString() } });
+                }
+                return void console.log(`${inc.id}: ${v.fixed ? 'fixed' : 'not fixed'} — ${v.why}${proposal ? (v.fixed ? `\n${proposal.id} is replayed: a person may make it conditional (facet evolve adopt ${proposal.id} --conditional --by NAME)` : `\n${proposal.id} stays ${proposal.status}`) : ''}`);
+            }
+            if (sub === 'confirm' || sub === 'revert') {
+                const p = one();
+                const to = sub === 'confirm' ? 'confirmed' : 'reverted';
+                const m = mayMove(p, to, { by: opt('by') });
+                if (!m.ok) fail(`evolve ${sub}: ${m.why}`);
+                if (sub === 'revert' && !opt('why')) fail('evolve revert: --why "…"');
+                saveProposal(CWD, { ...p, status: to, [`${to}By`]: opt('by'), [`${to}At`]: new Date().toISOString(), ...(sub === 'revert' ? { revertedWhy: opt('why') } : {}) });
+                // the revert proposal probation made for it is settled by the revert itself
+                if (sub === 'revert') for (const r of all.filter((x) => x.kind === 'revert' && x.of === p.id && x.status === 'proposed')) saveProposal(CWD, { ...r, status: 'adopted', adoptedBy: opt('by'), adoptedAt: new Date().toISOString(), basis: `${p.id} reverted` });
+                return void console.log(`${p.id} ${to} by ${opt('by')}${sub === 'revert' ? `\nnow undo the change itself: ${p.change}` : ''}`);
+            }
             if (sub === 'adopt') {
                 const p = one();
                 const by = opt('by') ?? fail('evolve adopt: --by NAME — adoption is a person\'s decision');
+                // the word budget: a new or longer rule goes in only when another goes out
+                const current = p.facet ? allFacets().find((f) => f.ref === p.facet)?.body ?? null : null;
+                const candidate = opt('variant') ? fs.readFileSync(path.resolve(CWD, opt('variant')), 'utf-8').replace(/^---\n[\s\S]*?\n---\n/, '') : null;
+                const budget = budgetCheck({ kind: p.kind, current, candidate, retire: [...list(opt('retire')), ...list(opt('merge'))] });
+                if (!budget.ok) fail(`evolve adopt: ${p.id} — ${budget.why}`);
+                if (flag('conditional')) {
+                    const m = mayMove(p, 'conditional', { by });
+                    if (!m.ok) fail(`evolve adopt: ${m.why}`);
+                    saveProposal(CWD, { ...p, status: 'conditional', conditionalBy: by, conditionalAt: new Date().toISOString(), retires: [...list(opt('retire')), ...list(opt('merge'))] });
+                    return void console.log(`${p.id} conditional, by ${by}: on probation — two more "${p.mode}" by ${p.agent ?? 'the team'} propose its revert\nnow make the change itself: ${p.change}`);
+                }
                 const verdict = mayAdopt(p, analysisOf(p));
                 if (!verdict.ok) fail(`evolve: ${p.id} is not adopted — ${verdict.why}`);
                 saveProposal(CWD, { ...p, status: 'adopted', adoptedBy: by, adoptedAt: new Date().toISOString(), basis: verdict.why });
