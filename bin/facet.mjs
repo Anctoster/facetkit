@@ -30,6 +30,7 @@
 //   facet skill report|coverage|modes                which rules work, why, and what to do about each
 //   facet intel design|start|stop|report|size        controlled trials of a facet: presence, wording, model, position
 //   facet evolve scan|list|test|adopt|reject         recurring mistakes → diagnosed rules → tested changes → a person's decision
+//   facet evolve incidents|replay|confirm|revert    the short loop: replay a candidate on the incidents it claims to fix (plan 3.6)
 //   facet hypo new|list · learn [apply --by N|retire ID]      predictions the journal can refute; what was learned from them
 //   facet trustgraph [--item ID] · heal [scan|apply|undo KEY]  who and what a result rests on; own weak points and their repair
 //   facet economy [--role AGENT --phase PHASE --risk R]       what each rule, agent and check costs and returns
