@@ -260,7 +260,7 @@ def verdict(sm):
 
 def build(j, routes, state_fn, route=None, prices=None):
     ev = j.events()
-    items = [e["item"] for e in ev if e["type"] == "open"]
+    items = [e["item"] for e in ev if e["type"] == "open" and not e.get("recheck")]  # a recheck tests the inspector, not the team
     states = [state_fn(j, routes, item=i, events=ev) for i in items]
     closed = [s for s in states if s and s["closed"] and (route is None or s["route"] == route)]
     by = {}

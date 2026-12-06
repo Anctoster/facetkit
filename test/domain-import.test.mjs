@@ -157,3 +157,20 @@ test('cli: an imported item has the steps of its domain route, so the core sees 
     const r = JSON.parse(a.stdout);
     assert.equal(r.facts.verdict, 'PASS', a.stdout);
 });
+
+test('import: a recheck item stays out of the team\'s record; only its canary result comes in (plan 3.7)', async () => {
+    const { toImport } = await import('../lib/domainlog.mjs');
+    const at = (n, event) => ({ n, hash: `h${n}`, event: { n, ts: '2026-12-06T10:00:00Z', ...event } });
+    const lines = [
+        at(1, { type: 'open', item: 'A-1-r1', route: 'revise', recheck: 'A-1' }),
+        at(2, { type: 'start', item: 'A-1-r1', step: 'proof', agent: 'arch-inspector', model: 'sonnet' }),
+        at(3, { type: 'verdict', item: 'A-1-r1', verdict: 'PASS' }),
+        at(4, { type: 'canary', item: 'A-1-r1', guard: 'arch-inspector', caught: false, canary: 'wall-missing', where: 'snapshot.json: drop wall W1', source: 'A-1' }),
+        at(5, { type: 'close', item: 'A-1-r1', recheck: true }),
+    ];
+    const out = toImport(lines, [], { domain: 'arch', journal: 'j' });
+    assert.deepEqual(out.map((e) => e.kind), ['domain.open', 'domain.start', 'domain.verdict', 'canary', 'domain.close']);
+    assert.ok(out.filter((e) => e.kind !== 'canary').every((e) => e.item === undefined), 'no item of the team is opened, judged or closed');
+    const c = out.find((e) => e.kind === 'canary');
+    assert.deepEqual([c.guard, c.caught, c.canary], ['arch-inspector', false, 'wall-missing']);
+});

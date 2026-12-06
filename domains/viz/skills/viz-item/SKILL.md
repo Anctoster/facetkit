@@ -46,6 +46,8 @@ When the user asks how the agents are doing: `vizflow.py quality`, relayed in th
 
 **Measuring whether the agents are worth it.** When the user approves the brief, ask once how long this work takes the office by hand and record it before any agent starts: `vizflow.py hand <ITEM> --hours <H> --by <name>` (no answer, no record - never estimate it yourself). At acceptance ask how much of their own time the item took and record it: `vizflow.py spent <ITEM> --minutes <M> --on brief|questions|preview|review|fix`. When they ask whether the agents pay off: `vizflow.py efficiency --lang <their language>` (or `--html <file>` for a page), relayed with its own caveats.
 
+**Is the inspector still sharp?** When the user asks, or after every tenth closed item: `vizflow.py canary plant <a closed item that passed>`. It opens `<ITEM>-rN`, a recheck on a copy of that item's state with one defect from domain.json planted in it, and only the judging step. Run the inspector exactly as for any proof - do not tell it, and do not read the copy yourself first. The verdict closes the recheck and says whether the defect was named; `vizflow.py canary list` gives the share (below 80 % the inspector's skill needs work). Rechecks do not count in `quality`.
+
 ## Never
 
 - Call an agent that `vizflow.py next` did not print, or on a different model than it printed.
