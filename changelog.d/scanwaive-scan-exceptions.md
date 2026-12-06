@@ -1,0 +1,2 @@
+### Added
+- **Exceptions to the scan are records** (plan 3.3). `facet scan waive <kind> <path[:line]> --reason --by NAME --expires DATE [--project]` excepts a blocking finding for a place, for the item or the whole project, until a date at most `scan.waiverDays` (180) ahead; an agent's name is refused, the allow marker outside an ignored path is not excepted. The scan counts excepted findings apart and keeps them in its evidence; `flow close` lists them; after its end an exception no longer counts. `facet scan waivers` lists them all.

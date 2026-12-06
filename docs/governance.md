@@ -173,6 +173,17 @@ facet scan --import reports/osv.sarif --item P12             # scan:dependencies
 
 `"govern": { "scan": { "required": ["secrets", "dependencies"] } }` makes each kind a rule at L1: it passes only on a report of that kind for the current sources with no blocking finding (`blockOn`, `["error"]` by default). A kind without a fresh report is not a pass. `--kind` names the kind when the tool's name does not tell it; `scan.tools` maps more tools. The report's hash is kept with the evidence. The scanners are steps of your CI, not dependencies of the kit.
 
+## Exceptions to the scan (0.9)
+
+A blocking finding that is not a problem here — a fake key in a test fixture — is excepted by a person, for a place and until a date, as a record in the journal rather than a path in the configuration:
+
+```bash
+facet scan waive secret test/fixtures/key.mjs --reason "a fake key for the parser tests" --by ann --expires 2027-03-01 [--project]
+facet scan waivers
+```
+
+The place is a file (every line of it) or `path:line`; the scope is the item, or the whole project with `--project`; the end is required and at most `scan.waiverDays` (180) days ahead. The scan counts an excepted finding apart (`excepted` with who and until when), the evidence keeps the list, `flow close` shows it. After its end an exception no longer counts and the finding blocks again; the latest record for a kind and place decides. The allow marker outside an ignored path is not excepted, and an agent's name is refused.
+
 ## Waivers and approvals
 
 - `facet waive <rule> --reason "…" --by <person>` records a human decision to close despite a failed rule. The gate opens; the level does not rise; the waiver appears in the attestation and in `facet trust`.
