@@ -109,7 +109,30 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             throw new Error('govern.signEvents is "required" and this machine has no key: nothing was written. Create one with `facet key new` and have it trusted with `facet key trust`, or set FACET_KEY');
         });
     }
-    const journalChecks = () => ({ keys: eventVerifiers(trustNow()), require: signRequired });
+    // plan 3.1: a revoked key vouches only for events a commit held before the revocation — when the commit came, from git blame
+    let committedIndex = null;
+    const committedAt = (e) => {
+        if (!committedIndex) {
+            committedIndex = new Map();
+            const files = fs.existsSync(journal) && fs.statSync(journal).isDirectory() ? fs.readdirSync(journal, { recursive: true }).filter((f) => String(f).endsWith('.jsonl')).map((f) => path.join(journal, String(f))) : [journal];
+            for (const f of files.filter((x) => fs.existsSync(x))) {
+                const out = spawnSync('git', ['blame', '--line-porcelain', '--', f], { cwd: CWD, encoding: 'utf-8', maxBuffer: 256 * 1024 * 1024 }).stdout ?? '';
+                let time = null;
+                let uncommitted = false;
+                for (const line of out.split('\n')) {
+                    if (/^[0-9a-f]{40} \d+ \d+/.test(line)) uncommitted = /^0{40} /.test(line);
+                    else if (line.startsWith('committer-time ')) time = uncommitted ? null : new Date(Number(line.slice(15)) * 1000).toISOString();
+                    else if (line.startsWith('\t') && time) {
+                        const id = /"id":"([0-9a-f]+)"/.exec(line)?.[1];
+                        if (id && !line.includes('"committer-time"')) committedIndex.set(id, time);
+                    }
+                }
+            }
+        }
+        // a line not yet committed has the all-zero commit in blame: no time, so a revoked key does not vouch for it
+        return committedIndex.get(e.id) ?? null;
+    };
+    const journalChecks = () => ({ keys: eventVerifiers(trustNow(), { committedAt }), require: signRequired });
     const say = (e) => record(journal, e, { team: project.team });
     const theItem = (required = true) => {
         const open = openItems(events(), me);
