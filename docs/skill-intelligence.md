@@ -140,3 +140,22 @@ facet evolve adopt EVO-001 --by NAME     # refused until an independent repetiti
 | was followed, the mistake still happened | `change` or `to-tool` | rewrite or retire; or, when its Check names a command, make that command a gate |
 
 Nothing here edits a facet. A proposal is a file, a candidate is a file, adoption is a recorded decision by a named person — and `adopt` refuses while the evidence is exploratory, flat or unfavourable.
+
+### The short loop: replay the incidents (plan 3.6)
+
+An experiment over live items takes dozens of items. Most proposals can be tried sooner, on the very mistakes they claim to prevent.
+
+```bash
+facet evolve incidents                                   # returns traced to a measured source step
+facet evolve control --item F7 --step build --criterion C2   # a step that went right: the candidate must keep it right
+facet evolve replay INC-ID[,…] --controls CONTROL-ID,… --loadout trials/variants/oracle-v2.md --proposal EVO-004
+facet evolve adopt EVO-004 --conditional --by NAME [--retire skill:old-facet]
+facet evolve confirm EVO-004 --by NAME                   # or: facet evolve revert EVO-004 --by NAME --why "…"
+```
+
+- **Who is to blame comes from the origin.** `scan` takes the culprit of a recurring cause from the `origin` events of a return — the step whose state broke the criterion — not from the addressee of the verdict. A *judged* origin is the reviewer's word, like the return itself: an item that has only those keeps the verdict's addressees.
+- **Incidents.** Every measured or chained origin of a core item writes `.facet/incidents/<id>/incident.json`: the snapshot taken when the source step started, the criterion, its check command, the cause and the criterion's text. A judged origin makes none — there is nothing to replay it against.
+- **Replay.** The source step is re-run from its snapshot in a throwaway worktree, with the candidate rules and the criterion as the instruction, by `evolve.agent` in `facet.json` (default `claude -p --model {model} < {prompt}`; placeholders `{prompt}`, `{model}`, `{dir}`), and the criterion's check is run there. Two runs per incident; *fixed* only when both pass. Controls are replayed the same way: a candidate that breaks one is rejected, however many incidents it fixes. Each run is a `replay` event.
+- **States.** proposed → replayed (the tool, after a fixed replay) → conditional → confirmed | reverted. Every step after *replayed* is a person's record (`--by`).
+- **Probation.** A conditional (or adopted) change whose cause comes back in two items closed after it went in gets a revert proposal at the next `scan`.
+- **Word budget.** A `create` is adopted only with `--retire` or `--merge` of an existing rule, and a candidate wording longer than the one it replaces likewise: rules accumulate faster than anyone reads them.
