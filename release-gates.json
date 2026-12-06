@@ -1,0 +1,45 @@
+{
+  "$comment": "Principle P1: a version is released only when its field data meets these conditions. The numbers come from a pilot report (facet pilot report --json) kept in pilots/<version>.json — computed from the pilot projects' journals, numbers only. A version's conditions bind once a person approves them (status: approved, by).",
+  "0.9.0": {
+    "status": "proposed",
+    "by": null,
+    "conditions": [
+      {
+        "metric": "fix.items",
+        "op": ">=",
+        "value": 3,
+        "why": "the owner's test: at least three real fixes on the short route"
+      },
+      {
+        "metric": "fix.hoursMedian",
+        "op": "<=",
+        "value": 1,
+        "why": "a fix of about ten lines takes at most an hour"
+      },
+      {
+        "metric": "fix.unplannedMedian",
+        "op": "<=",
+        "value": 1,
+        "why": "and stops unplanned at most once (the question about a [user] criterion is planned, not counted)"
+      },
+      {
+        "metric": "all.items",
+        "op": ">=",
+        "value": 10,
+        "why": "enough items to say anything"
+      },
+      {
+        "metric": "all.unplannedMedian",
+        "op": "<=",
+        "value": 1,
+        "why": "a typical item stops unplanned at most once (December: 5.4 stops per item on average)"
+      },
+      {
+        "metric": "all.manyStopsShare",
+        "op": "<=",
+        "value": 0.2,
+        "why": "at most one item in five stops unplanned three times or more — the tail a median hides"
+      }
+    ]
+  }
+}

@@ -47,6 +47,7 @@ import { route } from '../lib/router.mjs';
 import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
+import { checkGates, pilotMetrics, renderGates } from '../lib/pilot.mjs';
 import { agentSurface } from '../lib/surface.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
 import { anomalies, timeline } from '../lib/observe.mjs';
@@ -1323,6 +1324,30 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const r = await runCheck(item, name, { as: 'red', extra: { check: name, commit: spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || undefined } });
             if (!r.recorded) fail(r.exit === 124 ? `red: ${name} ran out of time — that is not a failure for the right reason` : `red: ${name} passes — it does not show the defect yet`, 1);
             console.log(`red receipt: ${name} fails before the fix (${r.value}); the judge runs it again after the build`);
+        },
+        /** pilot report [--since YYYY-MM-DD] [--until …] [--json] [--out FILE]: the numbers a pilot report needs, from this journal (P1). */
+        pilot() {
+            if (positional[0] !== 'report') fail('pilot: facet pilot report [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--out FILE]');
+            const m = pilotMetrics(events(), { since: opt('since') ?? '', until: opt('until') ?? '\uffff' });
+            const report = { kind: 'pilot-report', kit: kitVersion(), at: new Date().toISOString().slice(0, 10), metrics: m };
+            if (opt('out')) {
+                fs.mkdirSync(path.dirname(path.resolve(CWD, opt('out'))), { recursive: true });
+                fs.writeFileSync(path.resolve(CWD, opt('out')), `${JSON.stringify(report, null, 2)}\n`);
+            }
+            if (flag('json')) return void console.log(JSON.stringify(report, null, 2));
+            const line = (name, x) => `${name.padEnd(6)} ${String(x.items).padStart(3)} item(s) · ${x.hoursMedian ?? '—'} h median · ${x.stopsPerItem ?? '—'} stops/item, unplanned median ${x.unplannedMedian ?? '—'}, ${x.manyStopsShare === null ? '—' : `${Math.round(x.manyStopsShare * 100)} %`} with 3+ · ${x.startsPerItem ?? '—'} step starts/item · first pass ${x.firstPass === null ? '—' : `${Math.round(x.firstPass * 100)} %`} · ${x.stalls} stall(s) · ${x.forcedPerItem ?? '—'} forced/item · ${x.tokensMedian ?? '—'} tokens median`;
+            console.log([`closed ${m.since ?? 'from the start'} → ${m.until ?? 'now'}`, line('all', m.all), line('fixes', m.fix)].join('\n'));
+        },
+        /** release check <version> [--report FILE]: the version's release conditions (release-gates.json) against a pilot report (P1). */
+        release() {
+            if (positional[0] !== 'check' || !positional[1]) fail('release: facet release check <version> [--report FILE] [--gates FILE]');
+            const version = positional[1].replace(/^v/, '');
+            const gates = readJson(path.resolve(CWD, opt('gates', 'release-gates.json')), {});
+            const file = path.resolve(CWD, opt('report', path.join('pilots', `${version}.json`)));
+            const report = readJson(file, null);
+            const r = checkGates(gates, version, report);
+            console.log(renderGates(version, r) + (r.gated && !report ? `\n  no pilot report at ${path.relative(CWD, file)} — facet pilot report --json --out it from the pilot projects` : ''));
+            if (!r.ok) process.exitCode = 1;
         },
         /** tension add "<text>" [--item ID] [--step S] [--where W] [--criterion C] [--owner O] [--proposal P] | list: what an agent noticed beyond its task (plan 2.12). */
         tension() {

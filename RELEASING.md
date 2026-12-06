@@ -68,3 +68,14 @@ npm run build:plugin && claude plugin validate plugin   # the plugin folder (nee
 - The plugin has not been installed from a marketplace: validate and install it once.
 - `action.yml` runs on this repository's own pull requests (`assurance`, `uses: ./`); it has not run from a tag in another repository: open a pull request in a test repository with `uses: <owner>/facetkit@v0.7.1`.
 - `npx facetkit` has not been tried from the registry: after publishing, run `npx facetkit demo` in an empty folder.
+
+## Release conditions (principle P1)
+
+A version leaves only when its field data says so. `release-gates.json` holds each version's conditions on the numbers of a pilot report; they bind once a person approves them (`"status": "approved", "by": "<name>"`). The report comes from the pilot projects' journals — numbers only, nothing that names a project:
+
+```bash
+facet pilot report --since 2026-12-06 --json --out pilots/0.9.0.json   # in a pilot project; copy the file here
+facet release check 0.9.0                                              # here: the conditions against the report
+```
+
+`scripts/release-check.mjs` (and so the release workflow) refuses a tag whose approved conditions are not met.
