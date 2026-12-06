@@ -29,6 +29,7 @@
 //   facet board [--out FILE]                         the whole system on one page
 //   facet skill report|coverage|modes                which rules work, why, and what to do about each
 //   facet intel design|start|stop|report|size        controlled trials of a facet: presence, wording, model, position
+//   facet drive [--item ID] [--budget N]             the coordinator as a script: next → start → agent headless → end, no model tokens (plan 3.8)
 //   facet evolve scan|list|test|adopt|reject         recurring mistakes → diagnosed rules → tested changes → a person's decision
 //   facet hypo new|list · learn [apply --by N|retire ID]      predictions the journal can refute; what was learned from them
 //   facet trustgraph [--item ID] · heal [scan|apply|undo KEY]  who and what a result rests on; own weak points and their repair

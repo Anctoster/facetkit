@@ -1,6 +1,7 @@
 // The journal-based commands of `facet`: flow, note, mem, cost, eval, retro, plan, timeline, journal.
 // Kept apart from facet.mjs so that neither file grows past what a person reads in one sitting.
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,6 +45,7 @@ import { firstSnapshotRef, snapshotRef } from '../lib/evalx.mjs';
 import { witness, witnessDigest, witnessLevelOf, exportProof, renderBundle, verifyBundle, createProof, decay, fileHashes, proofPath, renderDecay, renderProof, scopesNow, sourceState, verifyProof } from '../lib/proof.mjs';
 import { planMutants, probe } from '../lib/mutaprobe.mjs';
 import { route } from '../lib/router.mjs';
+import { callResult, drive as driveLoop } from '../lib/drive.mjs';
 import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
@@ -1794,6 +1796,49 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 const h = hire(trustGraphNow(), role, { ladder: flowDef.ladder, risk: opt('risk', 'normal') });
                 console.log(`labour: run ${role} on ${h.model} for risk "${opt('risk', 'normal')}" — ${h.why}\n${h.rows.map((r) => `  ${r.model.padEnd(8)} trust ${r.trust} (${r.n} items)`).join('\n')}`);
             }
+        },
+        /** drive [--item ID] [--budget TOKENS] [--max-steps N] [--agent-cmd TEMPLATE]: the coordinator as a script (plan 3.8, A6). */
+        async drive() {
+            const item = opt('item') ?? openItems(events(), me)[0] ?? fail('drive: no open item of yours — open one first (facet flow open ITEM)');
+            const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), 'facet.mjs');
+            const facetRun = (args) => {
+                const r = spawnSync(process.execPath, [bin, ...args], { cwd: CWD, encoding: 'utf-8', env: process.env });
+                return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+            };
+            // the agent runs headless; its definition, the call and its rules are the whole prompt (no coordinator context)
+            const template = opt('agent-cmd') ?? project.drive?.agent ?? 'claude -p --model {model} --output-format json < {prompt}';
+            const call = async ({ agent, model, prompt }) => {
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'facet-drive-'));
+                try {
+                    const file = path.join(dir, 'prompt.md');
+                    fs.writeFileSync(file, prompt);
+                    const cmd = template.replaceAll('{prompt}', JSON.stringify(file)).replaceAll('{model}', model ?? 'sonnet').replaceAll('{agent}', agent);
+                    const r = spawnSync(cmd, { cwd: CWD, shell: true, encoding: 'utf-8', env: process.env, timeout: Number(opt('timeout', 3600)) * 1000, maxBuffer: 64 * 1024 * 1024 });
+                    if (r.error || (r.status !== 0 && !r.stdout)) return { text: '', tokens: null, error: (r.error?.message ?? r.stderr ?? `exit ${r.status}`).trim() };
+                    return callResult(r.stdout);
+                } finally {
+                    fs.rmSync(dir, { recursive: true, force: true });
+                }
+            };
+            const agentDirs = [path.join(CWD, '.claude', 'agents'), ...(KIT ? [path.join(KIT, 'agents')] : [])];
+            const read = (key) => {
+                const [kind, name] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+                if (!/^[A-Za-z0-9._-]+$/.test(name)) return null; // a name from the journal never leaves its folder
+                const file = kind === 'definition' ? agentDirs.map((d) => path.join(d, `${name}.md`)).find((f) => fs.existsSync(f))
+                    : kind === 'rules' ? path.resolve(CWD, rendered, `${name}.md`)
+                    : kind === 'proof' ? path.join(work, name, 'proof.md') : null;
+                return file && fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+            };
+            const nextOf = () => {
+                const state = itemState(events(), item);
+                if (!state) return null;
+                const n = upcoming(item);
+                return { ...n, verdict: Boolean(state.steps.find((s) => s.id === n.step)?.verdict) };
+            };
+            const r = await driveLoop({ item, facet: facetRun, call, read, next: nextOf, budget: opt('budget') ? Number(opt('budget')) : project.drive?.budget ?? null, maxSteps: Number(opt('max-steps', project.drive?.maxSteps ?? 20)), log: (l) => console.log(l) });
+            say({ kind: 'drive', item, steps: r.steps.length, tokens: r.tokens, stop: r.stop, why: r.why.slice(0, 300) });
+            console.log(`\n${r.stop === 'done' ? 'DONE' : r.stop === 'close' ? 'CLOSE' : r.stop === 'person' ? 'ASK THE USER' : 'STOPPED'}: ${r.why}\n${r.steps.length} step(s), ${r.tokens} agent tokens, none spent on coordination`);
+            if (!['done', 'close'].includes(r.stop)) process.exitCode = r.stop === 'person' ? 2 : 3;
         },
         evolve() {
             const sub = positional[0] ?? 'list';
