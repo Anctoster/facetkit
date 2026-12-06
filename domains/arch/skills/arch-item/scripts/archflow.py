@@ -1280,7 +1280,8 @@ def cmd_canary(j, routes, a):
     if any(e["type"] == "open" and e["item"] == item for e in ev) or len(item) > 64:
         die("Refused: %s exists." % item)
     dst = os.path.join(a.root, "work", item)
-    shutil.copytree(sd, dst, ignore=shutil.ignore_patterns("snap", "handoff*", "proof.md", "*.log"))
+    # results files only: renders, scenes and models stay where they are (a copy of a render folder can be gigabytes)
+    shutil.copytree(sd, dst, ignore=shutil.ignore_patterns("snap", "handoff*", "proof.md", "*.log", "*.png", "*.jpg", "*.jpeg", "*.webp", "*.exr", "*.tif", "*.tiff", "*.blend*", "*.pln", "*.pla", "*.ifc", "*.pdf", "*.dwg", "*.mp4"))
     order = usable[:]
     rnd.shuffle(order)
     for c in order:
