@@ -48,6 +48,7 @@ import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
 import { agentSurface } from '../lib/surface.mjs';
+import { kindOf, readSarif, requiredScanRules } from '../lib/sarif.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
 import { anomalies, timeline } from '../lib/observe.mjs';
 import { beliefs, hindsight, proposals, renderBeliefs, reviewChanges, signals } from '../lib/retro.mjs';
@@ -334,7 +335,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     // tools a criterion may name: the configured checks and the tools that record evidence themselves
     const criteriaTools = () => [...new Set([...checkNames(), 'scan', 'trace', 'accept', 'mutate', 'neighbours', ...(project.criteriaTools ?? [])])];
     const commandEnv = () => safeEnv({ allow: govern.env ?? [], never: keyEnv ? [keyEnv] : [] });
-    const policy = () => [...(govern.policy ? readJson(path.resolve(CWD, govern.policy), DEFAULT_POLICY) : DEFAULT_POLICY), ...extensions.flatMap((x) => x.rules ?? [])];
+    // plan 3.2: each kind of external scanner a project requires is a rule of its own — no fresh report, no pass
+    const policy = () => [...(govern.policy ? readJson(path.resolve(CWD, govern.policy), DEFAULT_POLICY) : DEFAULT_POLICY), ...requiredScanRules(govern.scan?.required ?? []), ...extensions.flatMap((x) => x.rules ?? [])];
     const checkNames = () => [...Object.keys(govern.checks ?? {}), ...extensions.flatMap((x) => Object.keys(x.checks ?? {}))];
     const projectFacts = () => {
         const v = verifyJournal(journal, journalChecks());
@@ -1148,6 +1150,28 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         },
         // ---- quality and governance ----------------------------------------------------------
         scan() {
+            // plan 3.2: a SARIF 2.1 report of an external scanner, as the evidence of its kind for this item and these sources
+            if (opt('import')) {
+                const item = theItem();
+                const file = path.resolve(CWD, opt('import'));
+                if (!fs.existsSync(file)) fail(`scan --import: ${opt('import')} does not exist`);
+                const text = fs.readFileSync(file, 'utf-8');
+                let report;
+                try {
+                    report = readSarif(text);
+                } catch (error) {
+                    fail(`scan --import: ${opt('import')}: ${error.message}`);
+                }
+                const kind = kindOf(report.tools, { named: opt('kind'), map: govern.scan?.tools ?? {} });
+                if (!kind || !/^[a-z][a-z0-9-]{0,31}$/.test(kind)) fail(`scan --import: say which kind this report stands for — --kind secrets|dependencies|code (tools: ${report.tools.join(', ')}; govern.scan.tools maps a tool to a kind)`);
+                const blockOn = govern.scan?.blockOn ?? ['error'];
+                const blocking = report.findings.filter((f) => blockOn.includes(f.level));
+                const value = `${report.tools.join(', ')}: ${report.findings.length} finding(s), ${blocking.length} blocking`;
+                say({ kind: 'evidence', item, name: `scan:${kind}`, ok: blocking.length === 0, value, tool: report.tools.join(', '), receipt: { log: sha256(text, 16) }, ...bound(item, `scan:${kind}`) });
+                console.log(`${blocking.length ? '✗' : '✓'} scan:${kind} — ${value}${(govern.scan?.required ?? []).includes(kind) ? '' : ' (not required by govern.scan.required: recorded, not judged)'}`);
+                for (const f of blocking.slice(0, 20)) console.log(`  ${f.level.padEnd(7)} ${String(f.rule ?? '').padEnd(24)} ${f.where}  ${f.what}`);
+                return void (process.exitCode = blocking.length ? 1 : 0);
+            }
             const item = theItem(false);
             const r = item ? runScan(item) : scan(CWD, { ref: opt('ref', 'HEAD'), forbidden: govern.forbidden ?? ['.env', '**/.env', '**/*.pem', '**/id_rsa*'], ignore: govern.scanIgnore ?? [], stores: govern.stores ?? [] });
             console.log(`scan${r.partial ? ' PARTIAL' : ''}: ${r.files} changed file(s) · ${r.findings.length} finding(s) · ${r.blocking} blocking${r.notScanned ? ` · ${r.notScanned} not scanned` : ''}${r.approvals.length ? ` · needs approval: ${r.approvals.join(', ')}` : ''}`);
