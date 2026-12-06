@@ -15,7 +15,7 @@ import { closedItems, epochOf, forceUnlock, holderOf, isSegmented, ofItem, openI
 import { benchmarkReport, regressions, renderBenchmark, reportProblems, runBenchmark, trend } from '../lib/benchmark.mjs';
 import { analyse, assertAblatable, assign, loadExperiments, newExperiment, renderAnalysis, saveExperiment, unitOf } from '../lib/experiments.mjs';
 import { designFor, diagnosePattern, loadProposals, mayAdopt, patterns, propose, renderProposals, saveProposal } from '../lib/evolve.mjs';
-import { budgetCheck, incidentOf, loadIncidents, mayMove, probation, replayPrompt, replaysOf, replayVerdict, revertProposal, saveIncident } from '../lib/incidents.mjs';
+import { budgetCheck, incidentId, incidentOf, loadIncidents, mayMove, probation, replayPrompt, replaysOf, replaySummary, replayVerdict, revertProposal, saveIncident } from '../lib/incidents.mjs';
 import { curriculum, faded, lessonFrom, loadLessons, recallLessons, renderLessons, saveLessons } from '../lib/cognition.mjs';
 import { allocate, hire, itemsClosed, priceFacets, renderEconomy, reworkCost } from '../lib/economy.mjs';
 import { followUp, overrides, plan as healPlan, renderHeal, weaknesses } from '../lib/heal.mjs';
@@ -1807,44 +1807,70 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 const reps = replaysOf(events());
                 return void console.log(list.length ? list.map((i) => `${i.id}  ${i.agent} at ${i.item}/${i.step} — ${i.criterion ?? '?'} (${i.method}, ${i.cause})${reps.filter((r) => r.incident === i.id).map((r) => `\n    ${r.loadout}: ${replayVerdict(r.runs).why}`).join('')}`).join('\n') : 'no incidents: they are made when a return is traced to a measured source step (facet flow verdict REWORK --criterion …)');
             }
+            if (sub === 'control') {
+                // a control: a finished step whose criterion held — a candidate must not break it (plan 3.6)
+                const [item, step, criterion] = [opt('item'), opt('step'), opt('criterion')];
+                if (!item || !step || !criterion) fail('evolve control: --item I --step S --criterion C (a step whose criterion held)');
+                const c = criterionOf(events(), item, criterion) ?? fail(`evolve control: ${item} has no approved criterion ${criterion}`);
+                const tool = parseCheck(c.check)?.tool;
+                if (!tool || !commandOf(tool)) fail(`evolve control: ${criterion} checks "${c.check}", which is not a configured check`);
+                const snap = snapshotRef(CWD, { item, step }) ?? fail(`evolve control: no snapshot of ${item}/${step}`);
+                const agent = itemState(events(), item)?.steps.find((s) => s.id === step)?.agent ?? fail(`evolve control: ${item} has no step ${step}`);
+                const id = `control-${incidentId({ item, criterion, step })}`;
+                saveIncident(CWD, { id, control: true, item, step, agent, criterion, check: c.check, cause: null, method: 'control', excerpt: c.text ? String(c.text).slice(0, 400) : null, snapshot: snap });
+                return void console.log(`${id}: control written — a replay with --controls ${id} must keep ${criterion} holding`);
+            }
             if (sub === 'replay') {
-                // plan 3.6: the source step again, from its snapshot, with the candidate rules — twice; fixed only when both pass
-                const inc = loadIncidents(CWD).find((i) => i.id === positional[1]) ?? fail(`evolve replay: no incident "${positional[1] ?? ''}" (facet evolve incidents)`);
+                // plan 3.6: the source step again, from its snapshot, with the candidate rules — twice; fixed only when both pass.
+                // Controls are steps that went right: the candidate must keep them right, or the proposal is rejected.
+                const known = loadIncidents(CWD);
+                const pick = (ids) => ids.map((id) => known.find((i) => i.id === id) ?? fail(`evolve replay: no incident "${id}" (facet evolve incidents)`));
+                const targets = pick(list(positional[1]));
+                if (!targets.length) fail('evolve replay: facet evolve replay INCIDENT[,…] --loadout FILE [--controls ID,…] [--proposal ID]');
+                const controls = pick(list(opt('controls')));
                 const rulesFile = opt('loadout') ?? fail('evolve replay: --loadout <file with the candidate rules>');
                 const rules = fs.readFileSync(path.resolve(CWD, rulesFile), 'utf-8');
+                const loadout = path.relative(CWD, path.resolve(CWD, rulesFile)).split(path.sep).join('/');
                 // the check is the one configured now, by name — never a command read back from the incident file, which anyone could have edited
-                const tool = inc.check ? parseCheck(inc.check)?.tool : null;
-                const checkCmd = tool ? commandOf(tool) : null;
-                if (!checkCmd) fail(`evolve replay: ${inc.id} checks "${inc.check ?? '?'}", which is not a configured check (govern.checks)`);
+                const checkOf = (inc) => {
+                    const tool = inc.check ? parseCheck(inc.check)?.tool : null;
+                    return (tool ? commandOf(tool) : null) ?? fail(`evolve replay: ${inc.id} checks "${inc.check ?? '?'}", which is not a configured check (govern.checks)`);
+                };
+                for (const inc of [...targets, ...controls]) checkOf(inc);
                 const runs = Number(opt('runs', 2));
                 const agentCmd = opt('agent-cmd') ?? project.evolve?.agent ?? 'claude -p --model {model} < {prompt}';
                 const proposal = opt('proposal') ? all.find((p) => p.id === opt('proposal')) ?? fail(`evolve replay: no proposal "${opt('proposal')}"`) : null;
-                const results = [];
-                for (let n = 1; n <= runs; n++) {
-                    const r = replaySetup(CWD, { item: inc.item, step: inc.step, model: `inc-${Date.now().toString(36)}-r${n}`, workDir: work, workName: path.relative(CWD, work) });
-                    if (!r.ok) fail(`evolve replay: ${r.reason}`);
-                    try {
-                        const prompt = path.join(r.dir, '.facet-replay-prompt.md');
-                        fs.writeFileSync(prompt, replayPrompt(inc, rules));
-                        const cmd = agentCmd.replaceAll('{prompt}', JSON.stringify(prompt)).replaceAll('{model}', inc.model ?? 'sonnet').replaceAll('{dir}', JSON.stringify(r.dir));
-                        spawnSync(cmd, { cwd: r.dir, shell: true, stdio: 'inherit', env: commandEnv(), timeout: Number(opt('timeout', 1800)) * 1000 });
-                        fs.rmSync(prompt, { force: true });
-                        const check = spawnSync(checkCmd, { cwd: r.dir, shell: true, encoding: 'utf-8', env: commandEnv(), timeout: 600000 });
-                        const passed = check.status === 0;
-                        say({ kind: 'replay', incident: inc.id, loadout: path.relative(CWD, path.resolve(CWD, rulesFile)).split(path.sep).join('/'), proposal: proposal?.id, run: n, passed });
-                        results.push({ run: n, passed });
-                        console.log(`run ${n}: ${passed ? 'criterion holds' : `criterion fails (exit ${check.status})`}`);
-                    } finally {
-                        spawnSync('git', ['worktree', 'remove', '--force', r.dir], { cwd: CWD });
-                        fs.rmSync(r.dir, { recursive: true, force: true });
+                const replayOne = (inc) => {
+                    const results = [];
+                    for (let n = 1; n <= runs; n++) {
+                        const r = replaySetup(CWD, { item: inc.item, step: inc.step, model: `inc-${Date.now().toString(36)}-r${n}`, workDir: work, workName: path.relative(CWD, work) });
+                        if (!r.ok) fail(`evolve replay: ${r.reason}`);
+                        try {
+                            const prompt = path.join(r.dir, '.facet-replay-prompt.md');
+                            fs.writeFileSync(prompt, replayPrompt(inc, rules));
+                            const cmd = agentCmd.replaceAll('{prompt}', JSON.stringify(prompt)).replaceAll('{model}', inc.model ?? 'sonnet').replaceAll('{dir}', JSON.stringify(r.dir));
+                            spawnSync(cmd, { cwd: r.dir, shell: true, stdio: 'inherit', env: commandEnv(), timeout: Number(opt('timeout', 1800)) * 1000 });
+                            fs.rmSync(prompt, { force: true });
+                            const check = spawnSync(checkOf(inc), { cwd: r.dir, shell: true, encoding: 'utf-8', env: commandEnv(), timeout: 600000 });
+                            const passed = check.status === 0;
+                            say({ kind: 'replay', incident: inc.id, control: inc.control || undefined, loadout, proposal: proposal?.id, run: n, passed });
+                            results.push({ run: n, passed });
+                            console.log(`${inc.id} run ${n}: ${passed ? 'criterion holds' : `criterion fails (exit ${check.status})`}`);
+                        } finally {
+                            spawnSync('git', ['worktree', 'remove', '--force', r.dir], { cwd: CWD });
+                            fs.rmSync(r.dir, { recursive: true, force: true });
+                        }
                     }
+                    return { id: inc.id, ...replayVerdict(results, { need: Math.min(2, runs) }) };
+                };
+                const fixed = targets.map(replayOne);
+                const kept = controls.map(replayOne);
+                const v = replaySummary(fixed, kept);
+                if (proposal) {
+                    if (v.fixed && mayMove(proposal, 'replayed').ok) saveProposal(CWD, { ...proposal, status: 'replayed', replay: { fixed: true, incidents: fixed.map((x) => x.id), controls: kept.map((x) => x.id), loadout, at: new Date().toISOString() } });
+                    if (v.broke) saveProposal(CWD, { ...proposal, status: 'rejected', rejectedWhy: `replay: ${v.why}` });
                 }
-                const v = replayVerdict(results, { need: Math.min(2, runs) });
-                if (proposal && v.fixed) {
-                    const m = mayMove(proposal, 'replayed');
-                    if (m.ok) saveProposal(CWD, { ...proposal, status: 'replayed', replay: { fixed: true, incident: inc.id, loadout: rulesFile, at: new Date().toISOString() } });
-                }
-                return void console.log(`${inc.id}: ${v.fixed ? 'fixed' : 'not fixed'} — ${v.why}${proposal ? (v.fixed ? `\n${proposal.id} is replayed: a person may make it conditional (facet evolve adopt ${proposal.id} --conditional --by NAME)` : `\n${proposal.id} stays ${proposal.status}`) : ''}`);
+                return void console.log(`${v.fixed ? 'fixed' : 'not fixed'} — ${v.why}${proposal ? (v.fixed ? `\n${proposal.id} is replayed: a person may make it conditional (facet evolve adopt ${proposal.id} --conditional --by NAME)` : v.broke ? `\n${proposal.id} rejected: the candidate breaks what went right` : `\n${proposal.id} stays ${proposal.status}`) : ''}`);
             }
             if (sub === 'confirm' || sub === 'revert') {
                 const p = one();

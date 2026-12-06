@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { patterns } from '../lib/evolve.mjs';
-import { budgetCheck, incidentOf, mayMove, probation, replayVerdict, replaysOf, revertProposal } from '../lib/incidents.mjs';
+import { budgetCheck, incidentOf, mayMove, probation, replaySummary, replayVerdict, replaysOf, revertProposal } from '../lib/incidents.mjs';
 import { story, tmp, write } from './helpers.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'facet.mjs');
@@ -50,6 +50,13 @@ test('replay: fixed only when both runs pass', () => {
     assert.equal(replayVerdict([{ passed: true }, { passed: true }]).fixed, true);
     assert.equal(replayVerdict([{ passed: true }, { passed: false }]).fixed, false);
     assert.equal(replayVerdict([{ passed: true }]).fixed, false, 'one run is not two');
+});
+
+test('replay summary: a broken control rejects the candidate even when it fixes the incident', () => {
+    assert.deepEqual([replaySummary([{ id: 'i', fixed: true }], [{ id: 'c', fixed: true }]).fixed, replaySummary([{ id: 'i', fixed: true }], [{ id: 'c', fixed: true }]).broke], [true, false]);
+    const v = replaySummary([{ id: 'i', fixed: true }], [{ id: 'c', fixed: false }]);
+    assert.deepEqual([v.fixed, v.broke], [false, true]);
+    assert.match(v.why, /breaks 1 of 1 control\(s\): c/);
 });
 
 test('states: conditional and later are a person\'s record, and conditional needs a fixed replay', () => {
@@ -109,9 +116,9 @@ test('cli: evolve replay runs the candidate twice from the snapshot and judges t
     assert.match(f('evolve', 'incidents').stdout, /F1-C1-build {2}implementer at F1\/build/);
     const good = f('evolve', 'replay', 'F1-C1-build', '--loadout', 'cand.md', '--agent-cmd', agent("require('fs').writeFileSync('fixed.txt','y')"));
     assert.equal(good.status, 0, good.stderr);
-    assert.match(good.stdout, /F1-C1-build: fixed — 2 of 2 runs/);
+    assert.match(good.stdout, /^fixed — 1 incident\(s\) fixed in every run/m);
     const bad = f('evolve', 'replay', 'F1-C1-build', '--loadout', 'cand.md', '--agent-cmd', agent('0'));
-    assert.match(bad.stdout, /not fixed — 0 of 2/);
+    assert.match(bad.stdout, /not fixed — 0 of 1 incident\(s\) fixed — F1-C1-build: 0 of 2 runs/);
     const journal = fs.readdirSync(path.join(root, '.facet', 'journal')).flatMap((x) => fs.readFileSync(path.join(root, '.facet', 'journal', x), 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     assert.equal(replaysOf(journal).length, 1, 'one incident, one loadout');
     assert.equal(replaysOf(journal)[0].runs.length, 4);
@@ -120,4 +127,15 @@ test('cli: evolve replay runs the candidate twice from the snapshot and judges t
     // the command stored in the incident is never run: the check is resolved by name from facet.json
     write(root, 'facet.json', JSON.stringify({ journal: '.facet/journal' }));
     assert.match(f('evolve', 'replay', 'F1-C1-build', '--loadout', 'cand.md', '--agent-cmd', agent('0')).stderr, /not a configured check/);
+
+    // a control that the candidate breaks rejects the proposal, even though the incident is fixed
+    write(root, 'facet.json', JSON.stringify({ journal: '.facet/journal', govern: { checks: { made: check, kept: `${JSON.stringify(process.execPath)} -e "process.exit(require('fs').existsSync('src.txt') ? 0 : 1)"` } } }));
+    write(root, '.facet/incidents/control-F1-C2-build/incident.json', JSON.stringify({ id: 'control-F1-C2-build', control: true, item: 'F1', step: 'build', agent: 'implementer', criterion: 'C2', check: 'kept', method: 'control', snapshot: 'x' }));
+    write(root, 'trials/proposals/EVO-001.json', JSON.stringify({ id: 'EVO-001', key: 'k', status: 'proposed', kind: 'reword', mode: 'regression', agent: 'implementer', facet: null, items: ['F1'] }));
+    const greedy = f('evolve', 'replay', 'F1-C1-build', '--controls', 'control-F1-C2-build', '--proposal', 'EVO-001', '--loadout', 'cand.md', '--agent-cmd', agent("const fs=require('fs');fs.writeFileSync('fixed.txt','y');fs.rmSync('src.txt')"));
+    assert.equal(greedy.status, 0, greedy.stderr);
+    assert.match(greedy.stdout, /breaks 1 of 1 control\(s\)/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'trials/proposals/EVO-001.json'), 'utf-8')).status, 'rejected');
+    const careful = f('evolve', 'replay', 'F1-C1-build', '--controls', 'control-F1-C2-build', '--loadout', 'cand.md', '--agent-cmd', agent("require('fs').writeFileSync('fixed.txt','y')"));
+    assert.match(careful.stdout, /1 incident\(s\) fixed in every run, 1 control\(s\) kept/);
 });
