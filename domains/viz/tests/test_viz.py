@@ -666,3 +666,23 @@ class Criteria(unittest.TestCase):
     def test_the_hash_is_the_cores(self):
         # sha256 over canonical JSON: sorted keys, no spaces - what lib/criteria.mjs criteriaHash computes
         self.assertEqual(self.e.criteria_hash([{"id": "A1", "by": "b"}]), self.e.criteria_hash([{"by": "b", "id": "A1"}]))
+
+
+class Canaries(unittest.TestCase):
+    """FacetKit plan 3.7 (H7): the defects this domain declares change the results files the inspector reads."""
+
+    def test_each_declared_canary_changes_a_scene_digest(self):
+        import random
+        declared = [c for c in vizflow.CANARIES if c.get("file")]
+        self.assertTrue(declared)
+        for c in declared:
+            doc = {"materials": {"Brick": {}}, "objects_without_material": 0}
+            where = vizflow.plant(doc, c, random.Random(1))
+            self.assertIsNotNone(where, c["id"])
+            self.assertNotEqual(doc, {"materials": {"Brick": {}}, "objects_without_material": 0}, c["id"])
+
+    def test_a_canary_that_finds_nothing_changes_nothing(self):
+        import random
+        doc = {"elements": [{"type": "slab", "id": "S1"}]}
+        self.assertIsNone(vizflow.plant(doc, {"file": "x.json", "list": "elements", "where": {"type": "wall"}, "op": "drop"}, random.Random(1)))
+        self.assertEqual(doc, {"elements": [{"type": "slab", "id": "S1"}]})

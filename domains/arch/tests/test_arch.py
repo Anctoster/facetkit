@@ -654,6 +654,37 @@ class Flow(unittest.TestCase):
             eng.WATCH_SILENT_MIN = 30
         self.assertEqual(sum(1 for e in j.events() if e["type"] == "stall"), 1)
 
+    def test_a_planted_defect_on_a_copy_tells_whether_the_inspector_names_it(self):
+        """FacetKit plan 3.7 (H7): a recheck of a finished item, on a copy of its state with one declared defect."""
+        root, f = self.flow()
+        ok = lambda scope: {"status": "OK", "scope": scope}
+        results = {"model.layers": ok(["story:P0"]), "model.counts": ok(["story:P1"]), "change.complete": ok(["story:P1"]), "change.declared": ok(None)}
+        self.item(root, f, "A-1", "revise", results)
+        self.assertIn("Refused: plant on a closed item that passed", f("canary", "plant", "NOPE", ok=False))
+        out = f("canary", "plant", "A-1", "--id", "wall-missing", "--seed", "1", ok=True)
+        self.assertIn("opened A-1-r1: a recheck of A-1", out)
+        self.assertNotIn("wall", out, "what was planted is not said before the verdict")
+        with open(os.path.join(root, "work", "A-1-r1", "snapshot.json"), encoding="utf-8") as h:
+            self.assertEqual(json.load(h)["elements"], [], "the wall is gone in the copy")
+        with open(os.path.join(root, "work", "A-1", "snapshot.json"), encoding="utf-8") as h:
+            self.assertEqual(len(json.load(h)["elements"]), 1, "the finished item is untouched")
+        self.assertIn("step=proof", f("next"), "a recheck is the judging step alone")
+        with open(os.path.join(root, "routes.json"), encoding="utf-8") as h:
+            worker = next(x["agent"] for x in json.load(h)["routes"]["revise"]["steps"] if not x["agent"].endswith("-inspector") and x["id"] != "order")
+        f("start", "proof", ok=True)
+        f("end", "proof", "--status", "DONE", ok=True)
+        out = f("verdict", "REWORK", "--fix", worker + ":regression", ok=True)
+        self.assertIn("a wall removed from the model", out)
+        self.assertIn("The inspector NAMED it", out)
+        f("canary", "plant", "A-1", "--id", "default-layer", "--seed", "2", ok=True)
+        f("start", "proof", ok=True)
+        f("evidence", "--from", stamped(results), ok=True)
+        f("end", "proof", "--status", "DONE", ok=True)
+        self.assertIn("MISSED", f("verdict", "PASS", ok=True))
+        self.assertIn("named 1 of 2 planted defects", f("canary", "list", ok=True))
+        self.assertIn("ITEMS  closed 1 ", f("quality"), "a recheck tests the inspector, not the team")
+        self.assertEqual(os.listdir(os.path.join(root, ".canary")), [], "the secret goes once the verdict is in")
+
     def test_the_engine_counts_its_commands_by_name_and_day_only(self):
         """FacetKit 0.9, plan 3.5: the same place and format as the core's count; no item, no argument."""
         root, f = self.flow()

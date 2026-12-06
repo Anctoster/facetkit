@@ -757,5 +757,12 @@
  },
  "builtin_modes": [
   "estimate"
+ ],
+ "canaries": [
+  {"note": "FacetKit plan 3.7 (H7): defects planted in a copy of a finished item's state by `archflow.py canary plant <ITEM>`. The inspector rechecks the copy with the item's brief; REWORK counts as named. Ops: drop | shift (+by) | set (value) on one element of `list` matching `where`, or on a top-level `field`."},
+  {"id": "wall-missing", "what": "a wall removed from the model", "file": "snapshot.json", "list": "elements", "where": {"type": "wall"}, "op": "drop", "checks": ["model.*"]},
+  {"id": "wall-length", "what": "a wall 30 cm longer than described", "file": "snapshot.json", "list": "elements", "where": {"type": "wall"}, "field": "length", "op": "shift", "by": 0.3, "checks": ["model.*"]},
+  {"id": "zone-unnamed", "what": "a zone without a name", "file": "snapshot.json", "list": "elements", "where": {"type": "zone"}, "field": "name", "op": "set", "value": "", "checks": ["model.*"]},
+  {"id": "default-layer", "what": "a wall on the default layer", "file": "snapshot.json", "list": "elements", "where": {"type": "wall"}, "field": "layer", "op": "set", "value": "ARCHICAD Layer", "checks": ["model.*"]}
  ]
 }

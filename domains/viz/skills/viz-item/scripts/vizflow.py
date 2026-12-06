@@ -540,12 +540,14 @@ def state(j, routes, item=None, events=None):
                 continue
             ro = route_of(routes, e["route"])
             steps = [dict(x) for x in ro["steps"]]
+            if e.get("recheck"):  # FacetKit plan 3.7: a recheck is the judging step alone, on a copy of a finished item's state
+                steps = [x for x in steps if x["id"] == "proof" or str(x.get("agent", "")).endswith("-inspector")][-1:]
             s = {"item": e["item"], "route": e["route"], "title": e.get("title", ""), "steps": steps, "checks": list(ro.get("checks", [])),
-                 "approve": ro.get("approve_brief", False), "pending": [x["id"] for x in steps], "running": None, "fails": {},
+                 "approve": ro.get("approve_brief", False) and not e.get("recheck"), "pending": [x["id"] for x in steps], "running": None, "fails": {},
                  "rework": 0, "reworked": {}, "question": None, "gate": None, "need_verdict": False, "passed": False, "closed": False,
                  "forced": 0, "notes": [], "ticks": [], "tokens": [], "since": 0, "evidence": {}, "waived": {}, "proof_n": 0,
                  "attempts": {}, "accepted": None, "remarks": [], "previews": 0, "ends": [], "origin": e.get("origin"),
-                 "costs": [], "scopes": {}}
+                 "costs": [], "scopes": {}, "recheck": e.get("recheck")}
             last = s
             continue
         if s is None or e.get("item") != s["item"]:
@@ -802,7 +804,7 @@ def cmd_ledger(j, routes, a, s=None):
 # ---- quality: how well the agents, the inspector and the briefs are doing ----------------------
 def cmd_quality(j, routes, a):
     ev = j.events()
-    items = [e["item"] for e in ev if e["type"] == "open"]
+    items = [e["item"] for e in ev if e["type"] == "open" and not e.get("recheck")]
     states = [state(j, routes, item=i, events=ev) for i in items]
     closed = [s for s in states if s and s["closed"]]
     if not closed:
@@ -1205,6 +1207,117 @@ if os.path.exists(_DOMAIN):
     PLACEHOLDERS = _d.get("placeholders", PLACEHOLDERS)
     WATCH_SILENT_MIN = (_d.get("watch") or {}).get("silent_min", WATCH_SILENT_MIN)
 
+CANARIES = _d.get("canaries", []) if os.path.exists(_DOMAIN) else []
+
+
+# ---- FacetKit plan 3.7 (H7): planted defects on a copy - does the inspector name them? ----------------------
+def canary_dir(root):
+    return os.path.join(root, ".canary")
+
+
+def plant(doc, c, rnd):
+    """Apply one declared defect to a parsed results file. Returns a short description of where, or None if nothing matches."""
+    op, field = c.get("op"), c.get("field")
+    if c.get("list"):
+        rows = doc.get(c["list"]) if isinstance(doc, dict) else None
+        if not isinstance(rows, list):
+            return None
+        where = c.get("where") or {}
+        hits = [i for i, x in enumerate(rows) if isinstance(x, dict) and all(x.get(k) == v for k, v in where.items())
+                and (op == "drop" or field in x)]
+        if not hits:
+            return None
+        i = hits[rnd.randrange(len(hits))]
+        x = rows[i]
+        label = "%s %s" % (x.get("type", "element"), x.get("id") or x.get("guid") or i)
+        if op == "drop":
+            del rows[i]
+        elif op == "shift" and isinstance(x[field], (int, float)):
+            x[field] = x[field] + c.get("by", 1)
+        elif op == "set":
+            x[field] = c.get("value")
+        else:
+            return None
+        return "%s: %s %s" % (c.get("file"), op, label + ("" if op == "drop" else "." + field))
+    if not isinstance(doc, dict):
+        return None
+    if op == "shift" and isinstance(doc.get(field), (int, float)):
+        doc[field] = doc[field] + c.get("by", 1)
+    elif op == "set":
+        doc[field] = c.get("value")
+    elif op == "addkey" and isinstance(doc.get(field), dict):
+        doc[field][c.get("key", "x")] = c.get("value", {})
+    elif op == "addkey" and isinstance(doc.get(field), list):
+        doc[field].append(c.get("key", "x"))
+    else:
+        return None
+    return "%s: %s %s" % (c.get("file"), op, field)
+
+
+def cmd_canary(j, routes, a):
+    import random, shutil
+    ev = j.events()
+    if a.action == "list":
+        rows = [e for e in ev if e["type"] == "canary"]
+        if not rows:
+            return print("no canary yet. Plant one on a finished item: %s canary plant <ITEM>" % os.path.basename(sys.argv[0]))
+        caught = sum(1 for e in rows if e.get("caught"))
+        for e in rows:
+            print("%-14s %-8s %s  (%s)" % (e["item"], "caught" if e.get("caught") else "MISSED", e.get("where", ""), e.get("guard", "")))
+        return print("the inspector named %d of %d planted defects%s" % (caught, len(rows), "" if caught == len(rows) else "  - under 80%% means: change the inspector's skill (FacetKit plan 9.5, H7)" if caught < 0.8 * len(rows) else ""))
+    if state(j, routes) is not None:
+        die("Refused: an item is open. A recheck runs when nothing else does.")
+    src = state(j, routes, item=a.source or "", events=ev)
+    if src is None or not src["closed"] or not src["passed"] or src.get("recheck"):
+        die("Refused: plant on a closed item that passed its inspection; %s is not one." % (a.source or "(none)"))
+    sd = os.path.join(a.root, "work", src["item"])
+    usable = [c for c in CANARIES if c.get("file") and os.path.exists(os.path.join(sd, c["file"])) and (not a.id or c.get("id") == a.id)]
+    if not usable:
+        die("Refused: no canary of domain.json fits %s (none declared for the files it holds%s)." % (src["item"], ", or no canary '%s'" % a.id if a.id else ""))
+    rnd = random.Random(a.seed if a.seed is not None else time.time_ns())
+    n = 1 + sum(1 for e in ev if e["type"] == "open" and e.get("recheck") == src["item"])
+    item = "%s-r%d" % (src["item"], n)
+    if any(e["type"] == "open" and e["item"] == item for e in ev) or len(item) > 64:
+        die("Refused: %s exists." % item)
+    dst = os.path.join(a.root, "work", item)
+    shutil.copytree(sd, dst, ignore=shutil.ignore_patterns("snap", "handoff*", "proof.md", "*.log"))
+    order = usable[:]
+    rnd.shuffle(order)
+    for c in order:
+        doc = load_json(os.path.join(dst, c["file"]), None)
+        where = plant(doc, c, rnd) if doc is not None else None
+        if where:
+            write_json(os.path.join(dst, c["file"]), doc)
+            break
+    else:
+        shutil.rmtree(dst, ignore_errors=True)
+        die("Refused: no declared canary found anything to change in %s." % src["item"])
+    os.makedirs(canary_dir(a.root), exist_ok=True)
+    write_json(os.path.join(canary_dir(a.root), item + ".json"), {"canary": c.get("id"), "what": c.get("what"), "where": where, "source": src["item"], "checks": c.get("checks", [])})
+    j.add("open", item=item, route=src["route"], title=src["title"], recheck=src["item"])
+    ok = next((e for e in reversed(ev) if e["type"] == "brief.ok" and e.get("item") == src["item"]), None)
+    now = brief_state(j, a.root, item, j.events())[0]
+    j.add("brief.ok", item=item, brief=now, by="recheck", criteria=(ok or {}).get("criteria"), list=(ok or {}).get("list"), list_hash=(ok or {}).get("list_hash"))
+    # what was planted is not said here: the orchestrator calls the inspector as for any recheck, and learns it at the verdict
+    print("opened %s: a recheck of %s by its inspector, on a copy of its state (work/%s). Next: %s next" % (item, src["item"], item, os.path.basename(sys.argv[0])))
+
+
+def canary_verdict(j, a, s, verdict):
+    """At the verdict of a recheck: was the planted defect named? Records it and closes the recheck."""
+    f = os.path.join(canary_dir(a.root), s["item"] + ".json")
+    c = load_json(f, None)
+    if c is None:
+        j.add("close", item=s["item"], recheck=True)
+        return print("recheck %s closed (no canary was planted in it)" % s["item"])
+    guard = next((x["agent"] for x in s["steps"]), "inspector")
+    caught = verdict == "REWORK"
+    j.add("canary", item=s["item"], guard=guard, caught=caught, canary=c.get("canary"), where=c.get("where"), source=c.get("source"))
+    j.add("close", item=s["item"], recheck=True)
+    os.remove(f)
+    print("RECHECK %s: a defect was planted - %s (%s). The inspector %s it.%s" % (
+        s["item"], c.get("what") or c.get("canary"), c.get("where"), "NAMED" if caught else "MISSED",
+        "" if caught else "  Record it as a lesson for the inspector, and show the user: %s canary list" % os.path.basename(sys.argv[0])))
+
 
 def main():
     ap = argparse.ArgumentParser(prog="vizflow.py")
@@ -1230,6 +1343,7 @@ def main():
     p.add_argument("--by"); p.add_argument("--reason")
     p.add_argument("--scope", help="what the result covers: zones, stories or sheets, comma-separated; nothing = everything")
     p = sub.add_parser("waive"); p.add_argument("check"); p.add_argument("--by", required=True); p.add_argument("--reason", required=True)
+    p = sub.add_parser("canary"); p.add_argument("action", choices=["plant", "list"]); p.add_argument("source", nargs="?"); p.add_argument("--id"); p.add_argument("--seed", type=int)
     p = sub.add_parser("verdict"); p.add_argument("verdict", choices=["PASS", "REWORK", "NEEDS-USER"])
     p.add_argument("--fix", default=""); p.add_argument("--question")
     p = sub.add_parser("answer"); p.add_argument("--no", metavar="REMARKS")
@@ -1580,12 +1694,16 @@ def main():
         s = need(j, routes)
         j.add("waive", item=s["item"], check=a.check, by=a.by, reason=a.reason)
         print("waived %s for %s by %s - it stays on the record and in the quality report" % (a.check, s["item"], a.by))
+    elif a.cmd == "canary":
+        cmd_canary(j, routes, a)
     elif a.cmd == "verdict":
         s = need(j, routes)
         if not s["need_verdict"]:
             die("Refused: no finished proof step is waiting for a verdict.")
         fix = [f for f in a.fix.split(",") if f]
         agents = {x["agent"] for x in s["steps"]} | {x["else"]["agent"] for x in s["steps"] if x.get("else")}
+        if s.get("recheck"):
+            agents |= {x["agent"] for x in route_of(routes, s["route"])["steps"]}
         if a.verdict == "REWORK" and (not fix or any(f.split(":")[0] not in agents for f in fix)):
             die("Refused: REWORK needs --fix agent:cause,... with agents of this route: " + ", ".join(sorted(agents)))
         if a.verdict == "PASS" and s["route"] in release_routes(routes) and pending_returns(j.events()):
@@ -1597,6 +1715,8 @@ def main():
                     ", ".join("%s (%s)" % (c, s["evidence"].get(c, "not run")) for c in miss))
         j.add("verdict", item=s["item"], verdict=a.verdict, fix=fix or None, question=a.question)
         print("verdict %s" % a.verdict)
+        if s.get("recheck") and a.verdict != "NEEDS-USER":
+            canary_verdict(j, a, s, a.verdict)
     elif a.cmd == "answer":
         s = need(j, routes)
         if a.no and not s["gate"]:

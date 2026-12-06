@@ -58,5 +58,10 @@
       "reference>images": "human",
       "scene>images": "human"
     }
-  }
+  },
+  "canaries": [
+    {"note": "FacetKit plan 3.7 (H7): defects planted in a copy of a finished item's state by `vizflow.py canary plant <ITEM>`. Only what the results files hold can be planted here; a defect in the scene itself (a hole in the terrain, a moved object) needs Blender and a copy of the .blend - not covered yet. REWORK counts as named."},
+    {"id": "default-material", "what": "a default material in the scene", "file": "scene.json", "field": "materials", "op": "addkey", "key": "Material.001", "value": {}, "checks": ["materials.*"]},
+    {"id": "unmaterialled", "what": "two objects left without a material", "file": "scene.json", "field": "objects_without_material", "op": "shift", "by": 2, "checks": ["materials.*"]}
+  ]
 }
