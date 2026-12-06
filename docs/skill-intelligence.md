@@ -123,6 +123,14 @@ facet intel report IO-1
 - **Inference.** A stratified permutation test and bootstrap interval, seeded: the same journal gives the same numbers. Thresholds are adjusted for every arm read (Holm).
 - **Stages.** exploratory → confirmed by an independent repetition (`--confirms`). Only a confirmed result may change a rule.
 
+## The rules of one step (plan 3.8, A4)
+
+```json
+"facetkit": { "rules": { "max": 4, "example": true } }
+```
+
+Every rule in the context weakens the others. With `rules.max` a step gets at most that many of its role's rules: those under a running experiment always, then the ones that guard against the causes this agent was actually sent back for over the last 30 closed items (traced by `origin`, else the verdict's fixes), most frequent first, then the loadout's order. With `rules.example` it also gets one worked case: the agent's latest incident (`.facet/incidents/`) of one of those causes — the task, where it went wrong, what to run before saying DONE. `step.start` records the rules left out (`left`) and whether a case was given (`example`). Both are off by default: whether the cap or the example works better than the full loadout is settled by replaying incidents (`facet evolve replay … --loadout`), not assumed.
+
 ## Evolution: from a recurring mistake to a tested change
 
 ```bash

@@ -16,6 +16,7 @@ import { closedItems, epochOf, forceUnlock, holderOf, isSegmented, ofItem, openI
 import { benchmarkReport, regressions, renderBenchmark, reportProblems, runBenchmark, trend } from '../lib/benchmark.mjs';
 import { analyse, assertAblatable, assign, loadExperiments, newExperiment, renderAnalysis, saveExperiment, unitOf } from '../lib/experiments.mjs';
 import { designFor, diagnosePattern, loadProposals, mayAdopt, patterns, propose, renderProposals, saveProposal } from '../lib/evolve.mjs';
+import { causesOf, exampleFor, pickRules } from '../lib/steprules.mjs';
 import { budgetCheck, incidentId, incidentOf, loadIncidents, mayMove, probation, replayPrompt, replaysOf, replaySummary, replayVerdict, revertProposal, saveIncident } from '../lib/incidents.mjs';
 import { curriculum, faded, lessonFrom, loadLessons, recallLessons, renderLessons, saveLessons } from '../lib/cognition.mjs';
 import { allocate, hire, itemsClosed, priceFacets, renderEconomy, reworkCost } from '../lib/economy.mjs';
@@ -619,13 +620,19 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const f = !underTest.has(ref) && !given.some((x) => x.ref === ref) ? allFacets().find((x) => x.ref === ref) : null;
             if (f) given = [...given, f];
         }
+        // A4 (plan 3.8): at most `rules.max` rules, the agent's frequent causes first, and one worked case from its incidents
+        const stepRules = project.rules ?? {};
+        const causes = stepRules.max || stepRules.example ? causesOf(events(), step.agent) : new Map();
+        const capped = pickRules(given, { max: stepRules.max ?? null, causes, keep: underTest });
+        if (capped.left.length) given = capped.picked;
+        const example = stepRules.example ? exampleFor(loadIncidents(CWD), step.agent, causes) : null;
         let file = null;
-        if (withheld.length || given !== used || learned.notes.length) {
+        if (withheld.length || given !== used || learned.notes.length || example) {
             file = path.join(work, item, `rules-${step.id}.md`);
             fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, renderLoadout(compose(given.filter((f) => !withheld.includes(f.ref)), { budget: lo.budget }), { role: step.agent, phase: step.phase }) + (learned.notes.length ? `\n## Learned on this project\n${learned.notes.map((n) => `- ${n}`).join('\n')}\n` : ''));
+            fs.writeFileSync(file, renderLoadout(compose(given.filter((f) => !withheld.includes(f.ref)), { budget: lo.budget }), { role: step.agent, phase: step.phase }) + (learned.notes.length ? `\n## Learned on this project\n${learned.notes.map((n) => `- ${n}`).join('\n')}\n` : '') + (example ? `\n${example}` : ''));
         }
-        return { facets: given.map((f) => f.ref).filter((r) => !withheld.includes(r)), withheld, file, experiments, model, lessons: learned.ids };
+        return { facets: given.map((f) => f.ref).filter((r) => !withheld.includes(r)), withheld, file, experiments, model, lessons: learned.ids, left: capped.left.length ? capped.left : undefined, example: example ? true : undefined };
     };
 
     function describe(n) {
@@ -764,7 +771,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const watched = ['red', 'spec', 'probe', 'build', 'ops'].includes(stepId) && !ofItem(events(), item).some((e) => e.kind === 'step.start' && e.step === stepId) && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status === 0;
             const dirty = watched ? dirtyAtStart(CWD) : undefined;
             checkForceBy();
-            say({ kind: 'step.start', item, step: stepId, agent: step.agent, dirty: dirty && Object.keys(dirty).length <= 5000 ? dirty : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined });
+            say({ kind: 'step.start', item, step: stepId, agent: step.agent, dirty: dirty && Object.keys(dirty).length <= 5000 ? dirty : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined, left: rules.left, example: rules.example });
             if (n.step !== stepId) forcedByPerson(item, `${stepId} started out of turn`);
             if (rules.file) console.log(`rules for this step (give the agent this file instead of its usual one): ${path.relative(CWD, rules.file)}`);
             if (rules.model) console.log(`model for this step, set by an experiment: ${rules.model} — call the agent on it`);
