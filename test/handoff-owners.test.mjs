@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { filesForStep, listedFiles, workingChanges } from '../lib/handoff.mjs';
 import { gitInit, tmp, write } from './helpers.mjs';
-import { ownersFromTerritories, resolveOwners } from '../lib/ownership.mjs';
+import { resolveOwners } from '../lib/ownership.mjs';
 
 const manifest = { owners: { 'src/**': 'slice-builder', 'tests/unit/**': 'spec-falsifier', '.claude/commands/**': 'release-pilot', 'acceptance/**': 'red-first-specifier' }, shared: ['package.json'] };
 
@@ -19,10 +19,12 @@ test('handoff: a step accounts only for its own changed files — not what anoth
     assert.deepEqual(filesForStep(['docs/notes.md'], { owners: resolveOwners(['docs/notes.md'], manifest), agent: 'release-pilot' }), ['docs/notes.md']);
 });
 
-test('ownership: a territories file (agent → paths) reads as an ownership manifest', () => {
-    const m = ownersFromTerritories({ 'slice-builder': { paths: ['src/**', 'tools/**'] }, 'spec-falsifier': { paths: ['tests/unit/**'] }, 'proof-inspector': { paths: [] }, forbidden: ['.env'] });
-    assert.deepEqual(m, { owners: { 'src/**': 'slice-builder', 'tools/**': 'slice-builder', 'tests/unit/**': 'spec-falsifier' } });
-    assert.deepEqual(resolveOwners(['tools/x.py'], m).map((o) => o.owner), ['slice-builder']);
+test('territories: a territories file (agent → paths) is read as territories, not as one owner per path', async () => {
+    const { readTerritories, allowedAgents } = await import('../lib/territory.mjs');
+    const t = readTerritories({ 'slice-builder': { paths: ['src/**', 'tools/**'] }, 'spec-falsifier': { paths: ['tests/unit/**'] }, 'proof-inspector': { paths: [] }, forbidden: ['.env'] });
+    assert.deepEqual(t.agents.map((a) => a.agent), ['slice-builder', 'spec-falsifier', 'proof-inspector']);
+    assert.deepEqual(t.forbidden, ['.env']);
+    assert.deepEqual(allowedAgents('tools/x.py', t), ['slice-builder']);
 });
 
 test('govern: a step ended DONE with --force is no failed rule, but assure and trust always show it', async () => {
