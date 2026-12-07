@@ -2,6 +2,7 @@
 // Kept apart from facet.mjs so that neither file grows past what a person reads in one sitting.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { changedAndNew, gitPaths } from '../lib/gitpaths.mjs';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -665,9 +666,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     })() : []);
     const changedSinceOpen = (item) => {
         const base = baseOf(item);
-        const git = (...a) => (spawnSync('git', a, { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean);
         const all = new Set(hashesNow().keys());
-        return [...new Set([...git('diff', '--name-only', base), ...git('ls-files', '--others', '--exclude-standard')])].filter((f) => all.has(f));
+        return changedAndNew(CWD, base).filter((f) => all.has(f));
     };
     let adapted = false;
     const adaptNow = (item) => {
@@ -688,8 +688,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         // a fix is measured once the build has started: more than a fix gets the steps a fix goes without (plan 3.4a)
         if (state.mode === 'fix' && state.steps.some((s) => s.id === 'build' && s.attempts > 0)) {
             const mine = files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
-            const numstat = (spawnSync('git', ['diff', '--numstat', baseOf(item)], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
-            const tracked = new Map(numstat.map(([a, d, f]) => [f, (Number(a) || 0) + (Number(d) || 0)]));
+            // -z: a name with a letter outside ASCII comes as it is, so its added and removed lines are found, not its whole length
+            const numstat = gitPaths(CWD, ['diff', '--numstat', '--no-renames', baseOf(item)]).map((l) => l.split('\t'));
+            const tracked = new Map(numstat.map(([a, d, ...f]) => [f.join('\t'), (Number(a) || 0) + (Number(d) || 0)]));
             const lines = mine.reduce((n, f) => n + (tracked.get(f) ?? (fs.existsSync(path.join(CWD, f)) && fs.statSync(path.join(CWD, f)).size < 400000 ? fs.readFileSync(path.join(CWD, f), 'utf-8').split('\n').length : 0)), 0);
             const more = escalateFix({ state, flow: flowDef, measured: { lines, files: mine, risk: plan?.risk?.level ?? 'low', reasons: plan?.risk?.reasons ?? [] }, limits: { ...FIX_LIMITS, ...(project.fix ?? {}) }, have: adaptationsOf(events(), item) });
             found.push(...more);
@@ -1445,7 +1446,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
             const commit = opt('commit') ?? head;
             if (!head || !commit || !head.startsWith(commit) && !commit.startsWith(head.slice(0, commit.length))) fail(`evidence import: the run was made on ${commit}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
-            const dirty = (spawnSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean).map((l) => l.slice(3)).filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
+            const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
             if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
             const cmdOf = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
             const exit = Number(opt('exit'));
@@ -2099,10 +2100,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         /** qa plan | bug | charter | readiness: the tester's side of the record. */
         qa() {
             const sub = positional[0] ?? 'plan';
-            const changedSince = (ref) => {
-                const git = (...a) => (spawnSync('git', a, { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean);
-                return [...new Set([...git('diff', '--name-only', ref), ...git('ls-files', '--others', '--exclude-standard')])];
-            };
+            const changedSince = (ref) => changedAndNew(CWD, ref);
             const riskNow = () => {
                 const graph = graphNow();
                 const known = new Set(graph.files);

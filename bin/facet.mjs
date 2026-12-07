@@ -67,6 +67,7 @@ import { safeEnv } from '../lib/shell.mjs';
 import { docProblems, docWarnings, ratingFindings, ratingSources } from '../lib/docaudit.mjs';
 import { ciVerify } from '../lib/ci-verify.mjs';
 import { resolveItemId } from '../lib/github-context.mjs';
+import { changedAndNew } from '../lib/gitpaths.mjs';
 import { postPrComment, renderPrReport } from '../lib/explain-pr.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -201,9 +202,7 @@ const commands = {
         let changed = list(opt('changed'));
         if (!changed.length) {
             const ref = opt('ref', 'HEAD');
-            const tracked = spawnSync('git', ['diff', '--name-only', ref], { cwd: CWD, encoding: 'utf-8' }).stdout;
-            const untracked = spawnSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: CWD, encoding: 'utf-8' }).stdout;
-            changed = `${tracked}\n${untracked}`.split('\n').filter(Boolean);
+            changed = changedAndNew(CWD, ref);
         }
         const n = neighbours(buildGraph(CWD, dirs), changed, { depth: Number(opt('depth', 2)), own: list(opt('own')) });
         if (flag('json')) return void console.log(JSON.stringify(n, null, 2));
