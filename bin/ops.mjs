@@ -36,7 +36,7 @@ import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDec
 import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
 import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
-import { blocking, changedSinceStart, checkHandoff, dirtyAtStart, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
+import { blocking, changedSinceStart, checkHandoff, coveredBy, dirtyAtStart, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
 import { checkOwners, outsideTerritory, renderOwners, resolveOwners } from '../lib/ownership.mjs';
@@ -299,7 +299,6 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
      */
     const territoriesNow = () => (!project.owners && project.territories ? readTerritories(readJson(path.resolve(CWD, project.territories), {})) : null);
     const ownersManifest = () => project.owners ?? (project.territories ? null : readJson(path.resolve(CWD, 'owners.json'), null));
-    const DEFAULT_FORBIDDEN = ['.env', '**/.env', '**/*.pem', '**/id_rsa*'];
     /** The files a step of the item changed itself: since its first snapshot when one was taken, else the uncommitted files not as they were at its first start; null outside git. */
     const ownSince = (item, stepId, mine = ofItem(events(), item)) => {
         const base = firstSnapshotRef(CWD, { item, step: stepId }) ?? snapshotRef(CWD, { item, step: stepId });
@@ -307,6 +306,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const first = mine.find((e) => e.kind === 'step.start' && e.step === stepId);
         return { base: null, files: first?.dirty ? changedSinceStart(CWD, first.dirty) : workingChanges(CWD), marked: !!first?.dirty };
     };
+    // the scanner reads `**/` as "at least one folder": a key at the root needs its own pattern
+    const DEFAULT_FORBIDDEN = ['.env', '**/.env', '*.pem', '**/*.pem', 'id_rsa*', '**/id_rsa*'];
+    // the item's handoffs and the journal are the kit's own files, not the step's: a file is inside them at a folder
+    // boundary (`.work/` excludes `.work/x`, not `.workshop/x`), compared with `/` on every system
+    const kitDirs = () => [work, journal].map((d) => path.relative(CWD, d).split(path.sep).join('/')).filter((d) => d && !d.startsWith('..'));
+    const notKit = (f) => !kitDirs().some((d) => f === d || f.startsWith(`${d}/`));
     /** H2/H4: what a product-changing step (build, ops) of the item changed itself, and which of it holds checks; null for other steps or outside git. */
     const ownChanges = (item, stepId, mine = ofItem(events(), item)) => {
         if (!['build', 'ops'].includes(stepId) || spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status !== 0) return null;
@@ -314,7 +319,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         // since the step first started in the item when snapshots are taken (eval.snapshot), else the working changes no other handoff of the item lists
         const { base, files, marked } = ownSince(item, stepId, mine);
         const others = fs.existsSync(path.join(work, item)) ? fs.readdirSync(path.join(work, item)).filter((f) => f.endsWith('.md') && f !== `${tname}.md`).flatMap((f) => listedFiles(fs.readFileSync(path.join(work, item, f), 'utf-8'))) : [];
-        const mineOnly = (fs_) => fs_.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)) && (base || marked || !others.some((o) => f === o || f.endsWith(o))));
+        const mineOnly = (fs_) => {
+            const elsewhere = base || marked ? new Set() : coveredBy(others, fs_);
+            return fs_.filter((f) => notKit(f) && !elsewhere.has(f.normalize('NFC')));
+        };
         const changed = mineOnly(files);
         return { base, changed, checks: checkFileChanges(changed, govern.checkFiles ?? CHECK_FILES) };
     };
@@ -350,7 +358,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const manifest = ownersManifest();
         const terr = territoriesNow();
         if (govern.territory === 'enforce' && (manifest || terr) && step.agent && ['design', 'red', 'spec', 'probe', 'build', 'ops'].includes(stepId)) {
-            const own = ownSince(item, stepId, mine).files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
+            const own = ownSince(item, stepId, mine).files.filter(notKit);
             const approvals = mine.filter((e) => e.kind === 'approval' && e.by && e.by !== step.agent).map((e) => e.what);
             // the approval a hint offers is the file itself, not its folder: the narrowest permission that does the job
             const approve = (file) => `a person allows this file: facet approve territory:${step.agent}:${file} --item ${item} --by <name>`;
@@ -520,7 +528,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
      */
     const scanWaivers = (item) => scanExceptions(events(), item);
     const runScan = (item) => {
-        const r = scan(CWD, { ref: baseOf(item), forbidden: govern.forbidden ?? ['.env', '**/.env', '**/*.pem', '**/id_rsa*'], ignore: govern.scanIgnore ?? [], runs: ledgerOf(item), stores: [path.relative(CWD, path.join(work, item)), ...(govern.stores ?? [])] });
+        const r = scan(CWD, { ref: baseOf(item), forbidden: govern.forbidden ?? DEFAULT_FORBIDDEN, ignore: govern.scanIgnore ?? [], runs: ledgerOf(item), stores: [path.relative(CWD, path.join(work, item)), ...(govern.stores ?? [])] });
         // a blocking finding a person excepted, by kind and place, until its end — counted apart, never silently
         const active = scanWaivers(item).filter((w) => w.active);
         const covered = (f) => f.severity === 'block' && f.kind !== 'allow-outside-ignore' && active.find((w) => w.finding === f.kind && (f.where === w.where || f.where.startsWith(`${w.where}:`)));
@@ -704,7 +712,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const found = adapt({ state, flow: flowDef, plan, events: events(), facets: allFacets(), loadoutOf: loadoutRefs, limits: { ...ADAPT, ...(project.adaptLimits ?? {}) } });
         // a fix is measured once the build has started: more than a fix gets the steps a fix goes without (plan 3.4a)
         if (state.mode === 'fix' && state.steps.some((s) => s.id === 'build' && s.attempts > 0)) {
-            const mine = files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
+            const mine = files.filter(notKit);
             // -z: a name with a letter outside ASCII comes as it is, so its added and removed lines are found, not its whole length
             const numstat = gitPaths(CWD, ['diff', '--numstat', '--no-renames', baseOf(item)]).map((l) => l.split('\t'));
             const tracked = new Map(numstat.map(([a, d, ...f]) => [f.join('\t'), (Number(a) || 0) + (Number(d) || 0)]));
@@ -829,7 +837,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 if (tpl && fs.existsSync(hfile)) {
                     // files the step may not have listed: only for steps that change the product
                     // only what changed since the step's first start is this step's — not what an earlier step left uncommitted
-                    const all = ['build', 'ops', 'red', 'spec', 'probe'].includes(stepId) ? ownSince(item, stepId).files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal))) : null;
+                    const all = ['build', 'ops', 'red', 'spec', 'probe'].includes(stepId) ? ownSince(item, stepId).files.filter(notKit) : null;
                     // files another handoff of this item lists, or that the ownership manifest gives to another agent, are not this step's to list
                     const others = fs.readdirSync(path.join(work, item)).filter((f) => f.endsWith('.md') && f !== `${tname}.md`).flatMap((f) => listedFiles(fs.readFileSync(path.join(work, item, f), 'utf-8')));
                     const manifest = ownersManifest();
@@ -1325,7 +1333,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 return void (process.exitCode = blocking.length ? 1 : 0);
             }
             const item = theItem(false);
-            const r = item ? runScan(item) : scan(CWD, { ref: opt('ref', 'HEAD'), forbidden: govern.forbidden ?? ['.env', '**/.env', '**/*.pem', '**/id_rsa*'], ignore: govern.scanIgnore ?? [], stores: govern.stores ?? [] });
+            const r = item ? runScan(item) : scan(CWD, { ref: opt('ref', 'HEAD'), forbidden: govern.forbidden ?? DEFAULT_FORBIDDEN, ignore: govern.scanIgnore ?? [], stores: govern.stores ?? [] });
             console.log(`scan${r.partial ? ' PARTIAL' : ''}: ${r.files} changed file(s) · ${r.findings.length} finding(s) · ${r.blocking} blocking${r.waived?.length ? ` · ${r.waived.length} excepted` : ''}${r.notScanned ? ` · ${r.notScanned} not scanned` : ''}${r.approvals.length ? ` · needs approval: ${r.approvals.join(', ')}` : ''}`);
             for (const f of r.findings) {
                 const w = r.waived?.find((x) => x.kind === f.kind && x.where === f.where);
@@ -1481,7 +1489,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
             const commit = opt('commit') ?? head;
             if (!head || !commit || !head.startsWith(commit) && !commit.startsWith(head.slice(0, commit.length))) fail(`evidence import: the run was made on ${commit}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
-            const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
+            const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter(notKit);
             if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
             const cmdOf = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
             const exit = Number(opt('exit'));
@@ -1899,7 +1907,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const terr = territoriesNow();
             if (!terr) return void console.log(project.territories && project.owners ? `the territories file ${project.territories} is not used: "owners" in facet.json takes precedence` : 'no territories file: set "territories" in facet.json');
             const item = opt('item') ?? openItems(events(), me)[0] ?? null;
-            const files = positional.length ? [...positional] : item ? changedAndNew(CWD, baseOf(item)).filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal))) : changedAndNew(CWD, 'HEAD');
+            const files = positional.length ? [...positional] : item ? changedAndNew(CWD, baseOf(item)).filter(notKit) : changedAndNew(CWD, 'HEAD');
             if (!files.length) return void console.log('no files: name them, or change something');
             const approvals = item ? ofItem(events(), item).filter((e) => e.kind === 'approval' && e.by).map((e) => e.what) : [];
             const forbidden = govern.forbidden ?? DEFAULT_FORBIDDEN;
