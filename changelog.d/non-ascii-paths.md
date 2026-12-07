@@ -1,0 +1,3 @@
+### Fixed
+- **File names with letters outside ASCII, spaces or quotes.** git quoted such a name (`"plik \305\274.md"` for `plik ż.md`) in every list the kit took from it, so the name matched no handoff line, territory or check file: a step that changed `docs/plik ż.md` could never end DONE, H2 and the territory check did not see the file, a fix's size counted the whole file instead of the changed lines. Every list of paths now comes from git with `-z` (`lib/gitpaths.mjs`), as it is on disk; a handoff may list a name with spaces bare or in backticks, and names compare in NFC, so the same ż typed on another system matches.
+- A staged move (`git mv`) without a step snapshot lost the first three characters of its old path; it is now the old path and the new one, both whole.
