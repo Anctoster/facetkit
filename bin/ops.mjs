@@ -39,7 +39,8 @@ import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, c
 import { blocking, changedSinceStart, checkHandoff, dirtyAtStart, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
-import { checkOwners, outsideTerritory, ownersFromTerritories, renderOwners, resolveOwners } from '../lib/ownership.mjs';
+import { checkOwners, outsideTerritory, renderOwners, resolveOwners } from '../lib/ownership.mjs';
+import { explain as explainTerritory, mustList, othersFiles, overlaps, readTerritories, refusals } from '../lib/territory.mjs';
 import { declaredArtifacts, domainSettingsOf, kitDomainFile } from '../lib/domainproof.mjs';
 import { delayOf, findOrigin, FROM } from '../lib/origin.mjs';
 import { checkEcho, fixedOf, renderEcho } from '../lib/echo.mjs';
@@ -291,8 +292,14 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         });
     };
     const watchLines = (rows) => rows.filter((r) => r.watch && r.watch.state !== 'ok').map((r) => `  ${r.watch.state === 'stalled' ? '✗ STALLED' : '⚠ LONG'} ${r.step.id} (${r.step.agent ?? 'you'}): ${r.watch.why}`);
-    /** The ownership manifest: facet.json owners, a territories file, or owners.json; null when there is none. */
-    const ownersManifest = () => project.owners ?? (project.territories ? ownersFromTerritories(readJson(path.resolve(CWD, project.territories), {})) : readJson(path.resolve(CWD, 'owners.json'), null));
+    /**
+     * Who may change a file. Ownership — `owners` in facet.json, else owners.json — gives every file one owner. A territories
+     * file says what each agent may change, a path possibly to several (lib/territory.mjs); it is not read as ownership.
+     * `owners` in facet.json takes precedence: with it, the territories file is not used at all (facet audit says so).
+     */
+    const territoriesNow = () => (!project.owners && project.territories ? readTerritories(readJson(path.resolve(CWD, project.territories), {})) : null);
+    const ownersManifest = () => project.owners ?? (project.territories ? null : readJson(path.resolve(CWD, 'owners.json'), null));
+    const DEFAULT_FORBIDDEN = ['.env', '**/.env', '**/*.pem', '**/id_rsa*'];
     /** The files a step of the item changed itself: since its first snapshot when one was taken, else the uncommitted files not as they were at its first start; null outside git. */
     const ownSince = (item, stepId, mine = ofItem(events(), item)) => {
         const base = firstSnapshotRef(CWD, { item, step: stepId }) ?? snapshotRef(CWD, { item, step: stepId });
@@ -341,11 +348,21 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         // territory (field report 39, 40): with govern.territory "enforce", what a working step changed itself stays inside its agent's territory
         // unless a person approved a pattern for it; the item's own folder (its handoffs) is always the agent's
         const manifest = ownersManifest();
-        if (govern.territory === 'enforce' && manifest && step.agent && ['design', 'red', 'spec', 'probe', 'build', 'ops'].includes(stepId)) {
+        const terr = territoriesNow();
+        if (govern.territory === 'enforce' && (manifest || terr) && step.agent && ['design', 'red', 'spec', 'probe', 'build', 'ops'].includes(stepId)) {
             const own = ownSince(item, stepId, mine).files.filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal)));
             const approvals = mine.filter((e) => e.kind === 'approval' && e.by && e.by !== step.agent).map((e) => e.what);
-            for (const o of outsideTerritory(own, manifest, { agent: step.agent, approvals }).slice(0, 8)) {
-                out.push({ kind: 'territory', what: `${o.file} is ${o.owner ? `${o.owner}'s` : o.conflict ? `claimed by ${o.conflict.join(' and ')}` : 'nobody\'s'}, not ${step.agent}'s`, fix: `hand it to ${o.owner ?? 'its owner'} and undo it, or a person allows it: facet approve territory:${step.agent}:${path.posix.dirname(o.file)}/** --item ${item} --by <name>` });
+            // the approval a hint offers is the file itself, not its folder: the narrowest permission that does the job
+            const approve = (file) => `a person allows this file: facet approve territory:${step.agent}:${file} --item ${item} --by <name>`;
+            if (terr) {
+                // territories: any agent whose own patterns match may change the file; a forbidden path is refused whatever they say
+                const rs = refusals(own, terr, { agent: step.agent, approvals, forbidden: govern.forbidden ?? DEFAULT_FORBIDDEN, exists: (f) => fs.existsSync(path.join(CWD, f)) });
+                for (const r of rs.slice(0, 8)) {
+                    if (r.why === 'forbidden') out.push({ kind: 'forbidden', what: `${r.file} is a forbidden path (${r.pattern})`, fix: 'undo it — neither a territory nor an approval lifts a forbidden path; only a person can, with --force --by <name>, and it is recorded' });
+                    else out.push({ kind: 'territory', what: r.why === 'other' ? `${r.file} may be changed by ${r.agents.join(', ')}, not by ${step.agent}` : `${r.file} is in no agent's territory`, fix: r.why === 'other' ? `hand it to ${r.agents.join(' or ')} and undo it, or ${approve(r.file)}` : `add it to ${step.agent}'s paths in ${project.territories}, or ${approve(r.file)}` });
+                }
+            } else for (const o of outsideTerritory(own, manifest, { agent: step.agent, approvals }).slice(0, 8)) {
+                out.push({ kind: 'territory', what: `${o.file} is ${o.owner ? `${o.owner}'s` : o.conflict ? `claimed by ${o.conflict.join(' and ')}` : 'nobody\'s'}, not ${step.agent}'s`, fix: `hand it to ${o.owner ?? 'its owner'} and undo it, or ${approve(o.file)}` });
             }
         }
         // H2 and H4 for the steps that change the product: their own changes, as the handoff check takes them
@@ -791,6 +808,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const step = state?.steps.find((s) => s.id === stepId);
             if (!step || step.status !== 'running') fail(`flow end: ${item} / ${stepId} is not running`);
             if (!['DONE', 'BLOCKED', 'NEEDS-USER', 'INTERRUPTED'].includes(status)) fail('flow end: --status DONE|BLOCKED|NEEDS-USER|INTERRUPTED');
+            checkForceBy();
             // a step that owns criteria does not finish without an echo that passed after it started (plan 2.9)
             if (status === 'DONE' && !flag('force')) {
                 const mineNow = ofItem(events(), item);
@@ -801,6 +819,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             // everything that keeps the step from DONE is said at once (field report 41): the agent fixes it in one round, not one problem per round
             const refused = [];
+            // what a --force passes over is written down with the step's end: which check, which file (one line each)
+            const overrode = [];
             // the handoff is checked while its author is still in the room, not an hour later by the inspector
             const tname = TEMPLATE_OF[stepId];
             const hfile = tname ? path.join(work, item, `${tname}.md`) : null;
@@ -813,7 +833,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                     // files another handoff of this item lists, or that the ownership manifest gives to another agent, are not this step's to list
                     const others = fs.readdirSync(path.join(work, item)).filter((f) => f.endsWith('.md') && f !== `${tname}.md`).flatMap((f) => listedFiles(fs.readFileSync(path.join(work, item, f), 'utf-8')));
                     const manifest = ownersManifest();
-                    const changed = all && filesForStep(all, { claimedElsewhere: others, owners: manifest ? resolveOwners(all, manifest) : null, agent: step.agent });
+                    const terrFile = territoriesNow();
+                    // an agent the territories file does not name has no territory to read: nothing is taken off its list (a name
+                    // that differs between the flow and the file would otherwise drop every file of the step without a word)
+                    const terr = terrFile && step.agent && terrFile.agents.some((a) => a.agent === step.agent) ? terrFile : null;
+                    if (terrFile && step.agent && !terr && all?.length) console.log(`note: ${project.territories} names no territory for ${step.agent}: it lists every file it changed (facet territories shows the agents the file knows)`);
+                    // with territories, a file the agent may change is its to list even when others may change it too
+                    const changed = all && (terr ? filesForStep(mustList(all, terr, { agent: step.agent }), { claimedElsewhere: others }) : terrFile ? filesForStep(all, { claimedElsewhere: others }) : filesForStep(all, { claimedElsewhere: others, owners: manifest ? resolveOwners(all, manifest) : null, agent: step.agent }));
+                    // without enforce, a file only another agent may change is not refused — but it is said, grouped by who may change it
+                    if (all && terr && govern.territory !== 'enforce') for (const g of othersFiles(all, terr, { agent: step.agent })) console.log(`territory notice: ${step.agent} changed ${g.files.length} file(s) that only ${g.agents.join(', ')} may change: ${g.files.slice(0, 6).join(', ')}${g.files.length > 6 ? ', …' : ''} (information: govern.territory is not "enforce")`);
                     const problems = checkHandoff(fs.readFileSync(hfile, 'utf-8'), tpl, { root: CWD, changed });
                     say({ kind: 'evidence', item, name: 'handoff', ok: blocking(problems).length === 0, value: blocking(problems).length, step: stepId, detail: blocking(problems).slice(0, 4).map((p) => `${p.kind} ${p.what}`).join('; ') || undefined });
                     // a criteria block in the handoff is held to the gate now, while its author can still fix it (plan 2.8)
@@ -821,8 +849,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                     if (stated.found) {
                         const bad = [...stated.problems, ...gateCriteria(stated.criteria, { steps: state.steps.map((s) => s.id), tools: criteriaTools() })];
                         if (bad.length && !flag('force')) refused.push(`${path.relative(CWD, hfile)}: the criteria cannot be accepted\n${renderProblems(bad)}`);
+                        else if (bad.length) overrode.push(...bad.map((p) => `criteria ${p.kind ?? ''} ${p.what ?? p}`.trim()));
                     }
                     if (blocking(problems).length && !flag('force')) refused.push(renderHandoff(path.relative(CWD, hfile), problems));
+                    else if (blocking(problems).length) overrode.push(...blocking(problems).map((p) => `handoff ${p.kind} ${p.what}`));
                     else if (problems.length) console.log(renderHandoff(path.relative(CWD, hfile), problems));
                 } else if (tpl && !fs.existsSync(hfile) && step.agent) console.log(`note: ${path.relative(CWD, hfile)} does not exist — the next agent has no handoff from ${step.agent}`);
             }
@@ -834,6 +864,11 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 claimed = g.statuses;
                 if (g.length) say({ kind: 'evidence', item, name: 'gates', ok: false, value: g.length, step: stepId, detail: g.slice(0, 4).map((p) => `${p.kind} ${p.what}`).join('; ') });
                 if (g.length && !flag('force')) refused.push(`${stepId} is not done as declared\n${g.map((p) => `  ✗ ${p.kind} ${p.what} — ${p.fix}`).join('\n')}`);
+                else if (g.length) {
+                    // a forbidden path is passed over only by a person: --force --by NAME --reason, never by the agent or the coordinator alone
+                    if (g.some((p) => p.kind === 'forbidden') && !opt('by')) fail(`flow end: ${g.filter((p) => p.kind === 'forbidden').map((p) => p.what).join('; ')} — a forbidden path is passed over only by a person: --force --by <name> --reason "…"`);
+                    overrode.push(...g.map((p) => `${p.kind} ${p.what}`));
+                }
             }
             if (refused.length) fail(`${refused.join('\n\n')}\n\nflow end: the step is not DONE. Give all of these lines to ${step.agent ?? 'the step'} at once and end the step again (or --force --reason "…", recorded and shown by facet assure and facet trust).`, 1);
             // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is kept beside it
@@ -859,7 +894,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 }
             }
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined });
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
         },
         async verdict() {
@@ -1856,6 +1891,27 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
         },
         /** drive [--item ID] [--budget TOKENS] [--max-steps N] [--agent-cmd TEMPLATE]: the coordinator as a script (plan 3.8, A6). */
+        /**
+         * territories [FILE…] [--agent A] [--item ID]: read-only — for each file, which agents may change it, who must list it
+         * in a handoff, and what the enforce gate would say for each agent. The same rules as flow end, not a copy of them.
+         */
+        territories() {
+            const terr = territoriesNow();
+            if (!terr) return void console.log(project.territories && project.owners ? `the territories file ${project.territories} is not used: "owners" in facet.json takes precedence` : 'no territories file: set "territories" in facet.json');
+            const item = opt('item') ?? openItems(events(), me)[0] ?? null;
+            const files = positional.length ? [...positional] : item ? changedAndNew(CWD, baseOf(item)).filter((f) => !f.startsWith(path.relative(CWD, work)) && !f.startsWith(path.relative(CWD, journal))) : changedAndNew(CWD, 'HEAD');
+            if (!files.length) return void console.log('no files: name them, or change something');
+            const approvals = item ? ofItem(events(), item).filter((e) => e.kind === 'approval' && e.by).map((e) => e.what) : [];
+            const forbidden = govern.forbidden ?? DEFAULT_FORBIDDEN;
+            const asked = list(opt('agent'));
+            const word = { allowed: 'ALLOWED', other: 'DENIED — another agent\'s path', nobody: 'DENIED — in no agent\'s territory', forbidden: 'DENIED — forbidden path' };
+            for (const file of files) {
+                const x = explainTerritory(file, terr, { agents: asked.length ? asked : null, approvals, forbidden, exists: (f) => fs.existsSync(path.join(CWD, f)) });
+                console.log(`${x.file}\n  may change: ${x.allowed.join(', ') || 'nobody'}${x.forbidden ? `\n  forbidden: yes (${x.forbidden}) — refused under enforce whatever the territories say; removing it is allowed` : ''}`);
+                for (const a of x.agents) console.log(`  ${a.agent.padEnd(22)} handoff: ${a.list ? 'REQUIRED' : 'not required (another agent\'s path)'} · enforce: ${word[a.enforce]}`);
+            }
+            console.log(`\ngovern.territory: ${govern.territory === 'enforce' ? '"enforce" — the DENIED lines stop flow end' : 'not "enforce" — nothing is refused; files of another agent are a notice at flow end'}${approvals.length ? ` · ${approvals.filter((a) => a.startsWith('territory:')).length} territory approval(s) of ${item} counted` : ''}`);
+        },
         async drive() {
             const item = opt('item') ?? openItems(events(), me)[0] ?? fail('drive: no open item of yours — open one first (facet flow open ITEM)');
             const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), 'facet.mjs');
