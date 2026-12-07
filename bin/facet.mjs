@@ -67,7 +67,8 @@ import { safeEnv } from '../lib/shell.mjs';
 import { docProblems, docWarnings, ratingFindings, ratingSources } from '../lib/docaudit.mjs';
 import { ciVerify } from '../lib/ci-verify.mjs';
 import { resolveItemId } from '../lib/github-context.mjs';
-import { changedAndNew } from '../lib/gitpaths.mjs';
+import { changedAndNew, gitPaths } from '../lib/gitpaths.mjs';
+import { auditLines, readTerritories } from '../lib/territory.mjs';
 import { postPrComment, renderPrReport } from '../lib/explain-pr.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -142,7 +143,11 @@ const commands = {
         const docs = [...(own ? await docProblems(KIT) : []), ...ratingFindings(ratingSources(CWD))];
         // README numbers are written at release: a drift in a pull request is a warning, not a failure
         const drift = own ? await docWarnings(KIT) : [];
-        const lines = [...docs.map((p) => `- ERROR ${p}`), ...drift.map((p) => `- WARN ${p}`)];
+        // territories (field report on shared paths): which file is in use, and where agents share paths — information only
+        const terrFile = project.territories ?? null;
+        const raw = terrFile && !project.owners ? readJson(path.resolve(CWD, terrFile), null) : null;
+        const terrLines = auditLines({ owners: project.owners ?? null, territoriesFile: terrFile, territories: raw ? readTerritories(raw) : null, files: raw ? gitPaths(CWD, ['ls-files']) : [] });
+        const lines = [...docs.map((p) => `- ERROR ${p}`), ...drift.map((p) => `- WARN ${p}`), ...terrLines];
         const text = `${renderAudit(result, { priorDirs })}${lines.length ? `\n## Documents\n\n${lines.join('\n')}\n` : ''}`;
         if (opt('report')) fs.writeFileSync(path.resolve(CWD, opt('report')), text);
         process.stdout.write(text);

@@ -265,13 +265,27 @@ A guard that has never been shown a planted defect has an unknown catch rate, an
 
 ## Territories (0.9)
 
-With an ownership manifest (`owners` in facet.json, a territories file, or `owners.json`) and `"govern": { "territory": "enforce" }`, a working step (design, red, spec, probe, build, ops) does not end DONE while it changed a file of another agent's, or a file nobody owns. Shared files are fine, and the item's own folder — its handoffs — always belongs to the agent writing them. A person allows more with a pattern, read as the manifest reads patterns:
+Two different things decide who may change a file.
 
-```bash
-facet approve territory:slice-builder:acceptance/lib/** --item P12 --by ann
-```
+- **Ownership** — `owners` in facet.json, else `owners.json`: every file has exactly one owner, the most specific pattern winning, plus `shared` paths.
+- **Territories** — `"territories": "<file>"`, a file of `{ "<agent>": { "paths": [...] }, "forbidden": [...] }`: what each agent may change. A path may be allowed to several agents — the receipts every agent writes, a guide two agents edit. Every agent whose own patterns match a file may change it, whatever the order of the file and however the patterns nest.
 
-The approval holds for the item, across restarts. `flow end` names every problem of the step in one answer — the handoff, the criteria, the territory and the gates — so the agent fixes them in one round.
+`owners` in facet.json takes precedence: with it, the territories file is not used at all, and `facet audit` says so.
+
+**What a step lists in its handoff.** Every file it changed, shared ones included, except a file its agent may not change and another agent may — that one is the other agent's to list. A file in nobody's territory stays with the step that changed it.
+
+**With `"govern": { "territory": "enforce" }`** a working step (design, red, spec, probe, build, ops) does not end DONE while it changed a file outside its agent's territory. The order of precedence:
+
+1. a forbidden path — the file's `forbidden` list and `govern.forbidden` — is refused whatever the territories and approvals say; removing one is allowed, as the scanner allows it. Only a person passes over it: `flow end --force --by <name> --reason "…"`, and the end records what was passed over (`overrode`);
+2. the agent's own patterns;
+3. a person's approval for the item: `facet approve territory:slice-builder:deploy/run.sh --item P12 --by ann` (a pattern is read as the territories file reads it; the refusal offers the file itself, the narrowest approval that does the job);
+4. the item's own folder — its handoffs — is always the agent's.
+
+**Without `enforce`** nothing is refused: a file only another agent may change is a notice at `flow end`, grouped by the agents who may change it, and the forbidden list of the territories file is not applied (the scanner applies `govern.forbidden`, as always).
+
+`facet territories [FILE…] [--agent A,B] [--item ID]` — read-only — shows for each file who may change it, who must list it and what `enforce` would say for each agent, by the same rules as `flow end`; without files, the open item's changes. `facet audit` lists shared paths as information: the same pattern under several agents, and files of the project several agents may change (patterns that overlap only for files not yet written are not found).
+
+`flow end` names every problem of the step in one answer — the handoff, the criteria, the territory and the gates — so the agent fixes them in one round.
 
 ## Long checks (0.9)
 

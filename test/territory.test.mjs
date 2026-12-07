@@ -44,7 +44,7 @@ test('cli: a build outside its territory is told everything at once — the terr
     const r = f('flow', 'end', 'build', '--status', 'DONE');
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /missing-section/, 'the handoff problem');
-    assert.match(r.stderr, /territory acceptance\/lib\/x\/langchecks\.mjs is red-first-specifier's, not slice-builder's — .*facet approve territory:slice-builder:acceptance\/lib\/x\/\*\*/, 'and the territory, in the same answer');
+    assert.match(r.stderr, /territory acceptance\/lib\/x\/langchecks\.mjs is red-first-specifier's, not slice-builder's — .*facet approve territory:slice-builder:acceptance\/lib\/x\/langchecks\.mjs /, 'and the territory, in the same answer — the approval offered is the file itself');
     assert.doesNotMatch(r.stderr, /\.work\/A\/build\.md is/, 'its own handoff is never outside');
     assert.equal(f('approve', 'territory:slice-builder', '--by', 'lead').status === 0, false, 'an approval without a pattern is refused');
     assert.equal(f('approve', 'territory:slice-builder:acceptance/lib/**', '--by', 'lead').status, 0);
