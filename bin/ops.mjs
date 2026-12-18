@@ -878,9 +878,16 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                     overrode.push(...g.map((p) => `${p.kind} ${p.what}`));
                 }
             }
+            // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is
+            // kept beside it. Only a handoff written in this run counts — a question left from an earlier run is stale, and
+            // must not beat the --question given now (field report, December)
+            const lastStart = ofItem(events(), item).filter((e) => e.kind === 'step.start' && e.step === stepId).at(-1)?.at;
+            const fresh = hfile && fs.existsSync(hfile) && (!lastStart || fs.statSync(hfile).mtimeMs >= Date.parse(lastStart) - 2000);
+            const written = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
+            const hq = fresh ? written : null;
+            // a person is asked something: NEEDS-USER without a question leaves them "see the handoff" and nothing to answer
+            if (status === 'NEEDS-USER' && !hq && !opt('question')?.trim()) refused.push(`NEEDS-USER needs the question for the person: "## Question" in ${hfile ? path.relative(CWD, hfile) : 'the step\'s handoff'} written in this run, or --question "…"${written && !fresh ? ' (the handoff\'s "## Question" is from before this run of the step)' : ''}`);
             if (refused.length) fail(`${refused.join('\n\n')}\n\nflow end: the step is not DONE. Give all of these lines to ${step.agent ?? 'the step'} at once and end the step again (or --force --reason "…", recorded and shown by facet assure and facet trust).`, 1);
-            // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is kept beside it
-            const hq = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
             // the step's tokens from the agents' own transcripts when none were typed (field report 42): every run of the step since it started, summed
             let tokens = opt('tokens') ? Number(opt('tokens')) : undefined;
             let tokensFrom = tokens !== undefined ? 'reported' : undefined;
@@ -999,6 +1006,16 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!opt('by') || agents.has(opt('by'))) fail('flow did: --by names the person who did it — not an agent');
             say({ kind: 'owner.done', item, action: id, by: opt('by'), note: opt('note') });
             console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
+        },
+        /** flow ask <step> --question "…" [--by NAME]: say again what a waiting step asks — when the recorded question is wrong or missing, without running the agent again. */
+        ask() {
+            const item = theItem();
+            const stepId = positional[1];
+            const step = itemState(events(), item)?.steps.find((s) => s.id === stepId);
+            if (!step || !['needs-user', 'blocked'].includes(step.status)) fail(`flow ask: ${item} / ${stepId} is not waiting for an answer`);
+            if (!opt('question')?.trim()) fail('flow ask: --question "…" — what the person is asked');
+            say({ kind: 'question', item, step: stepId, text: opt('question').trim(), by: opt('by'), was: step.question ?? undefined });
+            console.log(describe(upcoming(item)));
         },
         answer() {
             const item = theItem();

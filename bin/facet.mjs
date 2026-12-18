@@ -16,7 +16,7 @@
 //   facet ci-verify [--min-level L2] [--post-pr]     one CI run against a change (the GitHub Action)
 //   facet trace --spec a.md --tests dir,file [--plan] specification clauses ↔ tests that claim them
 //   facet render --dir DIR [--check]                 every role/phase loadout as a file (for agents without a shell)
-//   facet flow open|next|start|end|verdict|answer|close|status|resume    orchestration from the journal
+//   facet flow open|next|start|end|verdict|ask|answer|close|status|resume    orchestration from the journal
 //   facet note "done …; next …"                      a checkpoint in the running step
 //   facet mem add|recall|list|retire                 memory tied to territory, anchored and earned
 //   facet cost import TRANSCRIPT… | report           where the tokens went
