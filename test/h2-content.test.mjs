@@ -99,7 +99,7 @@ test('cli: a change of the checks after the approval needs a new one', () => {
     assert.match(r.stderr, /H2 build changed the checks/);
 });
 
-test('cli: without snapshots, files left uncommitted before the step started are not its change — no H2, nothing to list (P03d)', () => {
+test('cli: without snapshots, files left uncommitted before the step started are not its change — no H2, nothing to list (field report, December)', () => {
     const { root, f, handoff } = project({ snapshots: false });
     write(root, 'test/later.test.mjs', '// written by red, not committed yet\n');
     write(root, 'docs/notes/a.md', 'present before the step\n');
