@@ -10,7 +10,7 @@ A checklist for the first public release and for every later one. Commands assum
    ```bash
    git status --ignored
    node bin/facet scan --ref "$(git hash-object -t tree /dev/null)"    # scans every file as if it were new
-   grep -rIl "VIS\|Marina" . --exclude-dir=.git                         # the project facetkit grew up in: only the README may mention it
+   FACET_PRIVATE_TERMS_FILE=~/private-terms.txt node .github/scripts/private-terms.mjs "$(git hash-object -t tree /dev/null)"   # your private list (one term per line, kept outside the repository): client and site names, people, addresses; CI runs the same check on every pull request with the secret PRIVATE_TERMS
    npm run benchmark && npm run test:viz && npm run test:arch                                # the guards against adversarial cases; the domain tools
    ```
 4. **Create the repository** (public, no template, no auto-generated README or licence), then:
