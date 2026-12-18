@@ -1522,7 +1522,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             if (flag('json')) return void console.log(JSON.stringify(report, null, 2));
             const line = (name, x) => `${name.padEnd(6)} ${String(x.items).padStart(3)} item(s) · ${x.hoursMedian ?? '—'} h median · ${x.stopsPerItem ?? '—'} stops/item, unplanned median ${x.unplannedMedian ?? '—'}, ${x.manyStopsShare === null ? '—' : `${Math.round(x.manyStopsShare * 100)} %`} with 3+ · ${x.startsPerItem ?? '—'} step starts/item · first pass ${x.firstPass === null ? '—' : `${Math.round(x.firstPass * 100)} %`} · ${x.stalls} stall(s) · ${x.forcedPerItem ?? '—'} forced/item · ${x.tokensMedian ?? '—'} tokens median`;
-            console.log([`closed ${m.since ?? 'from the start'} → ${m.until ?? 'now'}`, line('all', m.all), line('fixes', m.fix)].join('\n'));
+            // the calendar hours split, and what the unplanned stops were: which fix would take the most of them away
+            const why = (name, x) => `${''.padEnd(6)} ${x.activeHoursMedian ?? '—'} h a step ran, ${x.waitHoursMedian ?? '—'} h waiting (medians) · unplanned stops: ${Object.entries(x.stopCauses).filter(([, n]) => n).map(([c, n]) => `${c} ${n}`).join(', ') || 'none'}`;
+            console.log([`closed ${m.since ?? 'from the start'} → ${m.until ?? 'now'}`, line('all', m.all), why('all', m.all), line('fixes', m.fix), why('fixes', m.fix)].join('\n'));
         },
         /** release check <version> [--report FILE]: the version's release conditions (release-gates.json) against a pilot report (P1). */
         release() {
