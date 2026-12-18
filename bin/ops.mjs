@@ -783,6 +783,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const n = item ? upcoming(item) : { action: 'open' };
             console.log(flag('json') ? JSON.stringify(n, null, 2) : describe(n));
         },
+        /** flow start <step> [--item ID] [--assist STEP] [--model M] [--run ID] [--force --by NAME --reason "…"]: the step begins; out of turn only with --force, recorded. */
         start() {
             const item = theItem();
             const stepId = positional[1];
@@ -808,6 +809,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             console.log(`${item} / ${stepId} started${step.agent ? ` (${step.agent}${opt('model', model) ? `, ${opt('model', model)}` : ''})` : ''}`);
         },
+        /** flow end <step> --status DONE|BLOCKED|NEEDS-USER|INTERRUPTED [--item ID] [--tokens N] [--question "…"] [--force --by NAME --reason "…"]: the step ends; DONE is refused while its handoff or gates fail — every reason at once. */
         end() {
             const item = theItem();
             const stepId = positional[1];
@@ -1342,6 +1344,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // 1: something blocks; 2: nothing blocks, but part of the change was not read — absence of findings is not a pass
             process.exit(r.blocking ? 1 : r.partial ? 2 : 0);
         },
+        /** check [NAME…] [--item ID] [--stale]: run the project's checks and record each as evidence — the names given, else every configured check; --stale only what changed sources touch. */
         async check() {
             const item = theItem();
             let wanted = positional.length ? positional : checkNames();
@@ -1354,6 +1357,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 console.log(`check: running only what changed sources touch: ${wanted.join(', ')}`);
             }
             if (!wanted.length) fail('check: configure "facetkit": { "govern": { "checks": { "name": "command" } } } or an extension with checks');
+            // a bare `facet check` is the inspector's full run: said before it starts, so nobody waits half an hour by mistake
+            if (!positional.length && !flag('stale')) console.log(`check: no name given — running every configured check: ${wanted.join(', ')} (one of them: facet check <name>; usage: facet check --help)`);
             let failed = 0;
             for (const name of wanted) {
                 const { ok } = await settledCheck(item, name);

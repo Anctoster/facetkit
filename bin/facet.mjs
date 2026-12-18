@@ -70,6 +70,7 @@ import { resolveItemId } from '../lib/github-context.mjs';
 import { changedAndNew, gitPaths } from '../lib/gitpaths.mjs';
 import { auditLines, readTerritories } from '../lib/territory.mjs';
 import { postPrComment, renderPrReport } from '../lib/explain-pr.mjs';
+import { usage } from '../lib/help.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CWD = process.cwd();
@@ -352,6 +353,15 @@ commands.surface = () => {
     const report = { since, file: usagePath, usage: usageReport(uses, known, { since }), agents: surfaceOfAgents() };
     console.log(flag('json') ? JSON.stringify(report, null, 2) : renderSurface(report));
 };
+// --help or -h anywhere before "--", and `facet help [command]`: the usage, and nothing is run — no check, no journal
+// event, no count of use (field report, December: `facet check --help` started a 35-minute run of every check)
+if (own.includes('--help') || own.includes('-h') || command === 'help' || command === '-h') {
+    const named = command === 'help' || command === '-h' ? positional.find((p) => p !== '-h') : command;
+    const sub = command === 'help' ? positional[1] : positional.find((p) => p !== '-h');
+    const u = usage(KIT, { command: named, sub, commands: Object.keys(commands).sort(), subs: { flow: flowNames() } });
+    console.log(u.text);
+    process.exit(u.known ? 0 : 2);
+}
 if (!process.env.CI && command && commands[command] && project.usage !== false && command !== 'surface') {
     try {
         fs.mkdirSync(path.dirname(usagePath), { recursive: true });
