@@ -6,6 +6,26 @@ on:
 permissions:
   contents: read
 jobs:
+  private-terms:
+    # the repository is public; the projects it is used on are not. The list of words that must not appear is a
+    # repository secret (PRIVATE_TERMS, one per line) — kept out of the repository, and never printed by the check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: No private term in the change, its commits, its title or its description
+        env:
+          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: node .github/scripts/private-terms.mjs "$BASE"
   changelog:
     # a pull request adds its entry as changelog.d/<id>-<slug>.md and leaves CHANGELOG.md alone, so that
     # parallel pull requests never edit the same lines; a release pull request (branch release/<version>) writes it
