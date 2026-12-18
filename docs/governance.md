@@ -62,7 +62,9 @@ When a step ends DONE, four gates are checked. Each refuses; `--force --reason` 
 | H4 | a placeholder in the lines the step added: `TODO`, `FIXME`, not implemented, an empty body — `govern.placeholders` names others |
 | H9 | a handoff that does not name each criterion of the step: `<id>: done`, `<id>: blocked — why`, `<id>: partial — what is left` |
 
-The step's own changes are taken since its snapshot when one was taken (`eval.snapshot`). Otherwise they are the working changes that no other handoff of the item lists.
+The step's own changes are what changed while it was the step running. Every step start and end, every attempt and every kind of step (design, an assist, a step started out of turn), and every owner action (`flow did`) records a mark in the journal: the commit HEAD points at and the content hash of every uncommitted file. What changed between two marks is charged to the step that ran then — the one started last, so an assist is charged with its own work and not with the step it helps. When no step ran, an owner action recorded with `flow did --by <name>` is the person's; any other change goes to the step that starts next if it ran before (a restart after BLOCKED, NEEDS-USER or a rework keeps what happened meanwhile — an agent between steps is not a person), and to nobody before a step's first start. Content counts, not whether a file is committed, so committing another step's files early charges nobody, and a change the step undid is not its own. These own changes are what the handoff's "Files changed", territory, H2 and H4 hold the step to.
+
+For a step whose runs started before marks (a journal from an older kit), the older rule holds: since its snapshot when one was taken (`eval.snapshot`), else the working changes not as they were at its first start, apart from the files another handoff of the item lists.
 
 In the domains, arch-flow and viz-flow apply the same gates when a working step ends DONE:
 
