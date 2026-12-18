@@ -1,6 +1,6 @@
 // The journal-based commands of `facet`: flow, note, mem, cost, eval, retro, plan, timeline, journal.
 // Kept apart from facet.mjs so that neither file grows past what a person reads in one sitting.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { changedAndNew, gitPaths } from '../lib/gitpaths.mjs';
 import os from 'node:os';
@@ -247,6 +247,33 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     // the latest evidence per name for an item, and the configured command of each check
     const latestEvidence = (item) => Object.fromEntries(ofItem(events(), item).filter((e) => e.kind === 'evidence').map((e) => [e.name, e]));
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
+    /** A run a person makes outside the agents' budget is recorded only for a registered check, by a person, of this commit with a clean tree (field report 44). */
+    const personRunAllowed = (name, by, commit) => {
+        if (!checkNames().includes(name)) fail(`evidence import: "${name}" is not a registered check (known: ${checkNames().join(', ')})`);
+        const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
+        if (!by || agents.has(by)) fail('evidence import: --by names the person who ran it — not an agent of the route');
+        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+        const at = commit ?? head;
+        if (!head || !at || !head.startsWith(at) && !at.startsWith(head.slice(0, at.length))) fail(`evidence import: the run was made on ${at}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
+        const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter(notKit);
+        if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
+        return head;
+    };
+    /** The person's name for a pasted command: git's user.name, quoted for the shell; else a placeholder they fill in. */
+    const personName = () => {
+        const n = spawnSync('git', ['config', 'user.name'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+        return n ? (/^[\w.@-]+$/.test(n) ? n : `'${n.replace(/'/g, "'\\''")}'`) : '<your name>';
+    };
+    const recordPersonRun = (item, name, { by, file, exit, note }) => {
+        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+        const cmdOf = commandOf(name);
+        const text = fs.readFileSync(file);
+        const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
+        fs.mkdirSync(path.dirname(kept), { recursive: true });
+        fs.copyFileSync(file, kept);
+        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, commit: head, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
+        console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on ${head.slice(0, 10)}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
+    };
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
     /**
@@ -668,7 +695,16 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (n.action === 'close') return `CLOSE ${n.item}: every step is done → facet flow close ${at}`;
         if (n.action === 'ask') return `ASK THE USER (${n.item} / ${n.step}): ${n.question}\nafter the answer: facet flow answer ${n.step} ${at}`;
         if (n.action === 'manual') return `DO IT YOURSELF (${n.item} / ${n.step}): ${n.what}\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE`;
-        if (n.action === 'owner') return `ASK THE USER — yours to do before ${n.step} (${n.item}), all at once:\n${n.actions.map((a) => `  ${a.id}: ${a.do}${a.why ? ` — ${a.why}` : ''}`).join('\n')}\nafter each: facet flow did <id> ${at} --by <name>`;
+        // every line a command the person can paste as it is (field report, December): this item's id in place of <item>,
+        // the person's name from git when known, and a check run through facet owner run — output kept, exit code recorded
+        if (n.action === 'owner') {
+            const who = personName();
+            const fill = (t) => String(t).replace(/<item>|<ITEM>|\{item\}|\$ITEM\b/g, n.item);
+            return [`ASK THE USER — yours to do before ${n.step} (${n.item}), all at once:`, ...n.actions.flatMap((a) => [
+                `  ${a.id}: ${fill(a.do)}${a.why ? ` — ${a.why}` : ''}`,
+                a.check ? `    run: facet owner run ${a.id} ${at} --by ${who}` : `    when done: facet flow did ${a.id} ${at} --by ${who}`,
+            ]), ...(who.startsWith('<') ? ['(--by is your name, as a person — not an agent)'] : [])].join('\n');
+        }
         if (n.action === 'judge') return `JUDGE (${n.item} / ${n.step}): facet flow judge ${at}\nno agent: the tool re-runs the red check and the project's checks and records the verdict itself`;
         if (n.action === 'gates') return `CALL IN PARALLEL (${n.item} / ${n.step}): ${n.agents.join(', ')} — save each report to the item folder\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE|BLOCKED --for <agent that must fix>`;
         if (n.action === 'resume') {
@@ -772,7 +808,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const withheld = drawWithholding(item, steps);
             // what only the person can do in this item, declared by the project (facet.json "owner"): said now, asked when due (field report 26)
             const onRoute = new Set([...steps.map((s) => s.id), 'close']);
-            const ownerActions = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why }));
+            const ownerActions = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why, check: typeof a.check === 'string' ? a.check : undefined }));
             say({ kind: 'item.open', item, owner: ownerActions.length ? ownerActions : undefined, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, risk: known.risk ?? undefined, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
             if (withheld) console.log(`this item goes without ${withheld.ref} (seeded draw, p=${withheld.p}); its backstop is enforced by the policy — nothing is announced to the agents`);
             const yours = [...ownerActions.map((a) => `before ${a.before}: ${a.do}`), ...steps.filter((s) => s.manual).map((s) => `${s.id}: ${s.manual}`)];
@@ -1479,26 +1515,40 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const [sub, name] = positional;
             if (sub !== 'import' || !name) fail('evidence: facet evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note "…"]');
             const item = theItem();
-            if (!checkNames().includes(name)) fail(`evidence import: "${name}" is not a registered check (known: ${checkNames().join(', ')})`);
-            const by = opt('by');
-            const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
-            if (!by || agents.has(by)) fail('evidence import: --by names the person who ran it — not an agent of the route');
+            personRunAllowed(name, opt('by'), opt('commit'));
             const file = opt('log') && path.resolve(CWD, opt('log'));
             if (!file || !fs.existsSync(file)) fail('evidence import: --log FILE — the whole output of the run, as it was printed');
             if (opt('exit') === undefined || !/^\d+$/.test(String(opt('exit')))) fail('evidence import: --exit N — the exit code of the run');
-            const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
-            const commit = opt('commit') ?? head;
-            if (!head || !commit || !head.startsWith(commit) && !commit.startsWith(head.slice(0, commit.length))) fail(`evidence import: the run was made on ${commit}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
-            const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter(notKit);
-            if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
-            const cmdOf = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
-            const exit = Number(opt('exit'));
-            const text = fs.readFileSync(file);
-            const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
-            fs.mkdirSync(path.dirname(kept), { recursive: true });
-            fs.copyFileSync(file, kept);
-            say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, commit: head, note: opt('note'), log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
-            console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on ${head.slice(0, 10)}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
+            recordPersonRun(item, name, { by: opt('by'), file, exit: Number(opt('exit')), note: opt('note') });
+        },
+        /** owner run <id> --item ID --by NAME: an owner action that is a registered check (its "check" in facet.json "owner"), run here in the person's terminal — the output shown and kept, the exit code recorded as the person's evidence, the action done when it passes. */
+        async owner() {
+            const [sub, id] = positional;
+            if (sub !== 'run' || !id) fail('owner: facet owner run <action id> --item ID --by NAME — an owner action that names a check');
+            const item = theItem();
+            const a = itemState(events(), item)?.owner.find((x) => x.id === id);
+            if (!a) fail(`owner run: no action "${id}" of the person in ${item} (${itemState(events(), item)?.owner.map((x) => x.id).join(', ') || 'none declared'})`);
+            if (!a.check) fail(`owner run: ${id} names no check to run — do it yourself, then: facet flow did ${id} --item ${item} --by NAME (or give the action "check": "<name>" in facet.json "owner")`);
+            // what would refuse the record is said before a long run, not after it
+            personRunAllowed(a.check, opt('by'));
+            const cmd = commandOf(a.check);
+            if (!cmd) fail(`owner run: ${a.check} is not a command check — run it yourself and import it: facet evidence import ${a.check} --item ${item} --log FILE --exit N --by NAME`);
+            const file = path.join(work, item, 'logs', `owner-${id}-${Date.now()}.log`);
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            const log = fs.createWriteStream(file);
+            console.log(`owner run: ${id} = ${a.check}: ${cmd}\n  (the output goes here and to ${path.relative(CWD, file)})`);
+            const exit = await new Promise((resolve) => {
+                const p = spawn(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), shell: true });
+                p.stdout.on('data', (d) => { process.stdout.write(d); log.write(d); });
+                p.stderr.on('data', (d) => { process.stderr.write(d); log.write(d); });
+                p.on('error', (e) => { log.write(`\n${e.message}\n`); resolve(127); });
+                p.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+            });
+            await new Promise((resolve) => log.end(resolve));
+            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}` });
+            if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Fix it and run again, or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
+            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0` });
+            console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
         },
         /** red <check> [--item ID]: the red receipt (field report 37) — a registered check seen failing before the build; the judge of a fix runs it again. */
         async red() {

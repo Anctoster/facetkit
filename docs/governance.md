@@ -336,7 +336,9 @@ Some actions are the person's by design — writing a baseline, raising a limit,
 "owner": [ { "id": "baseline", "before": "green", "do": "npm run accept -- --write-baseline", "why": "only the owner writes the baseline" } ]
 ```
 
-`facet flow did baseline --by ann` records it; an agent's name is refused. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
+`facet flow did baseline --by ann` records it; an agent's name is refused. What is asked comes as commands to paste: `<item>` (or `<ITEM>`, `{item}`) in `do` becomes the item's id, and `--by` is filled with git's `user.name` when there is one.
+
+An action that is a run of a registered check names it — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept" }` — and is asked as `facet owner run full-run --item <id> --by <name>`. That runs the check in the person's terminal with no agent budget and no time limit: the output is shown and kept in the item's logs, the exit code is recorded as evidence the person declared (as `facet evidence import` would), and the action is done when the run passes. A failing run is recorded and the action stays open. A tree that differs from its commit is refused before the run starts, not after it. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
 
 ## A fix: the short route (0.9)
 
