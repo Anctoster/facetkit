@@ -40,7 +40,7 @@
 //   facet criteria check|approve|list [--brief FILE]          numbered acceptance criteria, approved once
 //   facet origin --criterion A3 --from return|human|defect    the step a finding came from, measured where it can be
 //   facet echo check STEP                                     did the agent understand the brief, before it starts
-//   facet owners · experiment · benchmark · journal repair
+//   facet owners · owner run <id> · experiment · benchmark · journal repair
 //   facet init [--minimal] [--claude] · facet demo · facet hypotheses [--write FILE]
 //   facet explain --for dev|lead|client|auditor [--lang en|pl|ru] [--html FILE] · facet fitness [--accept] · facet handoff check STEP
 //   facet qa plan|bug|charter|readiness · facet decide new|check|list
