@@ -151,7 +151,7 @@ test('model ladder: a tier may raise a role; repeated failure raises one step, o
     assert.deepEqual([at(s).model, at(s).escalated, at(s).attempt], ['opus', true, 3]);
 });
 
-test('observe: the timeline is one line per event; loops and silent steps are flagged', () => {
+test('observe: the timeline is one line per event; loops are flagged, and silence only where a step runs things', () => {
     const s = story();
     s.open('A', STEPS);
     s.run('A', 'map', 'mapper');
@@ -161,9 +161,18 @@ test('observe: the timeline is one line per event; loops and silent steps are fl
     s.say({ kind: 'step.end', item: 'A', step: 'build', agent: 'builder', status: 'DONE' }, 5);
     const odd = anomalies(s.events, 'A', runs);
     assert.ok(odd.some((a) => a.kind === 'loop' && a.step === 'build'));
-    assert.ok(odd.some((a) => a.kind === 'silent' && a.step === 'map'), JSON.stringify(odd));
+    assert.ok(!odd.some((a) => a.kind === 'silent'), 'a map reads and writes: no command is no news');
     const lines = timeline(s.events, 'A', runs);
     assert.equal(lines.length, 5);
+    // a judging step that reports DONE without running or recording anything is worth a look
+    s.say({ kind: 'step.start', item: 'A', step: 'proof', agent: 'inspector' });
+    s.say({ kind: 'step.end', item: 'A', step: 'proof', agent: 'inspector', status: 'DONE' });
+    assert.ok(anomalies(s.events, 'A', runs).some((a) => a.kind === 'silent' && a.step === 'proof'));
+    // one whose check facet recorded is not silent
+    s.say({ kind: 'step.start', item: 'A', step: 'proof', agent: 'inspector' });
+    s.say({ kind: 'evidence', item: 'A', name: 'unit', ok: true });
+    s.say({ kind: 'step.end', item: 'A', step: 'proof', agent: 'inspector', status: 'DONE' });
+    assert.equal(anomalies(s.events, 'A', runs).filter((a) => a.kind === 'silent').length, 1, 'only the first proof run');
     assert.match(lines.at(-1), /end +build → DONE · 5 min · 3 commands \(3 failed\)/);
     assert.ok(from);
 });

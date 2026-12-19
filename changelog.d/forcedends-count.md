@@ -1,0 +1,2 @@
+### Fixed
+- **A step ended DONE with `--force` over a refusal counts as a forced step** (field report, December, point 9: an item with six forced ends showed 0 forced steps). `no-forced-steps` counted only forced starts and verdicts. Now it also counts a forced end that recorded what it passed over (`overrode`: the handoff, a gate, territory). A `--force` that passed over nothing still counts as nothing, and both kinds are shown as before.
