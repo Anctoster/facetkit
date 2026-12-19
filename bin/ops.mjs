@@ -49,7 +49,7 @@ import { firstSnapshotRef, snapshotRef } from '../lib/evalx.mjs';
 import { witness, witnessDigest, witnessLevelOf, exportProof, renderBundle, verifyBundle, createProof, decay, fileHashes, proofPath, renderDecay, renderProof, scopesNow, sourceState, verifyProof } from '../lib/proof.mjs';
 import { planMutants, probe } from '../lib/mutaprobe.mjs';
 import { compareRoutes, route } from '../lib/router.mjs';
-import { callResult, drive as driveLoop } from '../lib/drive.mjs';
+import { callResult, drive as driveLoop, proofOf } from '../lib/drive.mjs';
 import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
@@ -878,6 +878,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                     overrode.push(...g.map((p) => `${p.kind} ${p.what}`));
                 }
             }
+            // the judging step's verdict is its own proof's first line (field report, December): read from it, not copied by hand
+            const proofFile = step.verdict && !step.assisting ? path.join(work, item, `${TEMPLATE_OF[stepId] ?? 'proof'}.md`) : null;
+            const judged = proofFile && status === 'DONE' ? (fs.existsSync(proofFile) ? proofOf(fs.readFileSync(proofFile, 'utf-8')) : { verdict: null, missing: true }) : null;
+            if (judged?.verdict === 'NEEDS-USER' && !flag('force')) refused.push(`${path.relative(CWD, proofFile)} says NEEDS-USER: end the step --status NEEDS-USER --question "…", not DONE`);
             if (refused.length) fail(`${refused.join('\n\n')}\n\nflow end: the step is not DONE. Give all of these lines to ${step.agent ?? 'the step'} at once and end the step again (or --force --reason "…", recorded and shown by facet assure and facet trust).`, 1);
             // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is kept beside it
             const hq = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
@@ -903,6 +907,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
             say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            // and recorded through the same command a person uses, so its rules apply (A3, blockers, the judge's independence)
+            if (judged && !judged.verdict) console.log(`note: ${path.relative(CWD, proofFile)} ${judged.missing ? 'does not exist' : 'has no verdict in its "## Verdict" section'} — nothing to record; the verdict is the person's to record: facet flow verdict PASS|REWORK --item ${item}`);
+            if (judged?.verdict && judged.verdict !== 'NEEDS-USER' && KIT) {
+                const args = ['flow', 'verdict', judged.verdict, '--item', item, ...(judged.fixes.length ? ['--fix', judged.fixes.join(',')] : []), ...(judged.scores.length ? ['--score', judged.scores.join(',')] : []), '--from-proof'];
+                const v = spawnSync(process.execPath, [path.join(KIT, 'bin', 'facet.mjs'), ...args], { cwd: CWD, encoding: 'utf-8', env: process.env });
+                console.log(v.status === 0 ? `verdict from ${path.relative(CWD, proofFile)}: ${(v.stdout || '').trim().split('\n')[0]}` : `the verdict of ${path.relative(CWD, proofFile)} was not recorded: ${(v.stderr || v.stdout || '').trim().split('\n').at(-1)}\nrecord it yourself: facet ${args.join(' ')}`);
+            }
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
         },
         async verdict() {
@@ -912,6 +923,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (verdict === 'REWORK' && !list(opt('fix')).length) fail('flow verdict: REWORK needs --fix <agent,…> — a rework without an owner is nobody\'s');
             const judgingStep = itemState(events(), item)?.steps.filter((s) => s.verdict && s.status === 'done').at(-1) ?? null;
             const judging = judgingStep?.id ?? null;
+            // the same verdict, already recorded from the proof when the judging step ended: said, not recorded twice
+            const lastVerdict = ofItem(events(), item).filter((e) => e.kind === 'verdict').at(-1);
+            if (judgingStep?.endedAt && lastVerdict && lastVerdict.at >= judgingStep.endedAt && lastVerdict.verdict === verdict && lastVerdict.fromProof) return void console.log(`${item}: ${verdict} is already recorded from the proof of ${judging}\n\n${describe(upcoming(item))}`);
             // A3 (plan 3.8): the inspector measures before it reads what the producers say — a verdict without `flow measured` in its run
             const measuredFirst = !judgingStep || judgingStep.auto || ofItem(events(), item).some((e) => e.kind === 'measured' && e.step === judging && e.at >= (judgingStep.startedAt ?? ''));
             const measureMode = govern.measureFirst ?? 'warn';
@@ -932,7 +946,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 if (h1.length) fail(`flow verdict: PASS rests on OKs without a valid receipt\n${h1.map((p) => `  ✗ ${p.kind} ${p.what} — ${p.fix}`).join('\n')}`);
             }
             checkForceBy();
-            say({ kind: 'verdict', item, verdict, fixes, scores, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined, unmeasured: (!measuredFirst && measureMode !== 'off') || undefined });
+            say({ kind: 'verdict', item, verdict, fixes, scores, fromProof: flag('from-proof') || undefined, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined, unmeasured: (!measuredFirst && measureMode !== 'off') || undefined });
             if (blocker && flag('force')) forcedByPerson(item, `verdict ${verdict} before the steps were done`);
             // every return names the criteria it is about, and each gets its source step (plan 2.8)
             if (verdict === 'REWORK') for (const id of list(opt('criterion'))) {
