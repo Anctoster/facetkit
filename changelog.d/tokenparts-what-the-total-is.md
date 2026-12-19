@@ -1,0 +1,2 @@
+### Changed
+- **`flow end` says what a step's token total is made of** (field report, December, point 12: a harness reported 56 k where facet counted 960 k for one step — the cached context read again on every call). When facet sums the step's transcripts itself, it prints and records `tokenParts`: input, output, cache written and cache read, and the total without cache reads. A typed `--tokens` is said as reported: whether cache reads are in it is up to whoever reported it.

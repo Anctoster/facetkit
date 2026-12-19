@@ -884,6 +884,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // the step's tokens from the agents' own transcripts when none were typed (field report 42): every run of the step since it started, summed
             let tokens = opt('tokens') ? Number(opt('tokens')) : undefined;
             let tokensFrom = tokens !== undefined ? 'reported' : undefined;
+            let tokenParts;
+            if (tokens !== undefined && status === 'DONE') console.log(`tokens of ${stepId}: ${tokens} as reported — whether cache reads are in it is the reporter's; without --tokens, facet sums the step's transcripts itself and says what the total is made of`);
             if (tokens === undefined && project.cost?.auto !== false && step.agent) {
                 const from = ofItem(events(), item).filter((e) => e.kind === 'step.start' && e.step === stepId).at(-1)?.at;
                 const dir = project.cost?.transcripts ? path.resolve(CWD, project.cost.transcripts) : transcriptDir(CWD);
@@ -892,6 +894,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 if (runs.length) {
                     tokens = runs.reduce((n, u) => n + totalTokens(u), 0);
                     tokensFrom = `transcripts (${runs.length} model calls)`;
+                    // what the total is made of (field report, December: a harness said 56 k where facet said 960 k — the
+                    // difference was the cached context read again on every call, counted here and not there)
+                    tokenParts = Object.fromEntries(['input', 'output', 'cacheRead', 'cacheWrite'].map((k) => [k, runs.reduce((n, u) => n + (u[k] ?? 0), 0)]));
+                    console.log(`tokens of ${stepId}: ${tokens} from ${runs.length} model call(s) — input ${tokenParts.input}, output ${tokenParts.output}, cache written ${tokenParts.cacheWrite}, cache read ${tokenParts.cacheRead} (${tokens - tokenParts.cacheRead} without the cache reads, at list prices a cache read costs a tenth of an input token)`);
                     let rows = ownUsage();
                     for (const f of files) {
                         const source = path.relative(dir, f).split(path.sep).join('/');
@@ -902,7 +908,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 }
             }
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
         },
         async verdict() {
