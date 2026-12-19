@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkGates, pilotMetrics } from '../lib/pilot.mjs';
+import { activeHours, checkGates, pilotMetrics, stopCause } from '../lib/pilot.mjs';
 import { story, tmp, write } from './helpers.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'facet.mjs');
@@ -41,6 +41,50 @@ test('the judge\'s question about a [user] criterion is a planned stop, not coun
     s.say({ kind: 'step.end', item: 'F1', step: 'proof', agent: 'facet', status: 'NEEDS-USER', question: 'only a person can judge C1' });
     const m = pilotMetrics(s.events);
     assert.deepEqual([m.fix.stopsPerItem, m.fix.unplannedPerItem], [1, 0]);
+});
+
+test('calendar hours apart: the hours a step ran, and the waiting; overlapping runs counted once', () => {
+    const at = (h) => new Date(Date.parse('2026-12-10T08:00:00.000Z') + h * 3600000).toISOString();
+    const mine = [
+        { kind: 'item.open', item: 'F1', steps: [{ id: 'red' }, { id: 'build' }, { id: 'proof' }], at: at(0) },
+        { kind: 'step.start', item: 'F1', step: 'red', at: at(0) },
+        { kind: 'step.end', item: 'F1', step: 'red', status: 'DONE', at: at(1) },
+        { kind: 'step.start', item: 'F1', step: 'build', at: at(0.5) },
+        { kind: 'step.end', item: 'F1', step: 'build', status: 'NEEDS-USER', at: at(2) },
+        // the answer came a day later
+        { kind: 'step.start', item: 'F1', step: 'build', at: at(26) },
+        // a run without an end lasts until the step starts again or the item closes
+        { kind: 'step.start', item: 'F1', step: 'proof', at: at(27) },
+        { kind: 'item.close', item: 'F1', at: at(28) },
+    ];
+    assert.equal(activeHours(mine, at(28)), 2 + 2, 'red and build 0→2 h once, build 26→28 h (no end, ran until the close), proof inside it');
+    const m = pilotMetrics(mine);
+    assert.deepEqual([m.all.hoursMedian, m.all.activeHoursMedian, m.all.waitHoursMedian], [28, 4, 24]);
+});
+
+test('every unplanned stop has one cause: the refusal before it, else the agent\'s own question or block', () => {
+    const s = story();
+    s.say({ kind: 'item.open', item: 'F1', mode: 'fix', steps: [{ id: 'build', agent: 'slice-builder' }] });
+    const stop = (evidence, status = 'NEEDS-USER') => {
+        s.say({ kind: 'step.start', item: 'F1', step: 'build', agent: 'slice-builder' });
+        for (const e of evidence) s.say({ kind: 'evidence', item: 'F1', step: 'build', ...e });
+        s.say({ kind: 'step.end', item: 'F1', step: 'build', agent: 'slice-builder', status });
+    };
+    stop([{ name: 'gates', ok: false, detail: 'H2 build changed the checks it is judged by; territory a.txt may be changed by other' }]);
+    stop([{ name: 'gates', ok: false, detail: 'H2 build changed the checks it is judged by' }]);
+    stop([{ name: 'handoff', ok: false, detail: 'unlisted-file src/a.mjs; missing-section ## Evidence' }]);
+    stop([{ name: 'handoff', ok: false, detail: 'missing-section ## Evidence' }], 'BLOCKED');
+    // a refusal fixed before the stop is not its cause
+    stop([{ name: 'gates', ok: false, detail: 'H4 a placeholder' }, { name: 'gates', ok: true }]);
+    stop([], 'BLOCKED');
+    s.say({ kind: 'step.start', item: 'F1', step: 'build', agent: 'slice-builder' });
+    s.say({ kind: 'step.end', item: 'F1', step: 'build', agent: 'slice-builder', status: 'DONE' });
+    s.say({ kind: 'item.close', item: 'F1' });
+    const m = pilotMetrics(s.events);
+    assert.deepEqual(m.fix.stopCauses, { territory: 1, checks: 1, files: 1, handoff: 1, gates: 0, question: 1, blocked: 1 });
+    assert.equal(Object.values(m.fix.stopCauses).reduce((a, b) => a + b, 0), m.fix.unplannedPerItem, 'one cause per stop');
+    const mine = s.events;
+    assert.equal(stopCause(mine, mine.findIndex((e) => e.kind === 'step.end')), 'territory');
 });
 
 test('conditions bind only once a person approves them; a metric the report lacks fails', () => {

@@ -1,0 +1,73 @@
+// What the person is asked to do comes as commands they can paste (field report, December, point 3): this item's id,
+// their name, and a check run through `facet owner run` — the output shown and kept, the exit code recorded.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readJournal } from '../lib/journal.mjs';
+import { gitInit, tmp, write } from './helpers.mjs';
+
+const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'facet.mjs');
+
+function project(full = "console.log('42 passed'); process.exit(0)") {
+    const root = tmp();
+    write(root, 'full.js', `require('fs').writeFileSync('ran.txt', 'x'); ${full}`);
+    write(root, 'facet.json', JSON.stringify({
+        journal: '.facet/journal',
+        govern: { checks: { full: 'node full.js' } },
+        owner: [
+            { id: 'full-run', before: 'build', do: 'the full acceptance run for <item>', check: 'full' },
+            { id: 'caps', before: 'build', do: 'raise caps of <ITEM> if needed' },
+        ],
+    }));
+    write(root, 'facet.items.json', '{}');
+    write(root, '.gitignore', '.facet/\n.work/\nran.txt\n');
+    gitInit(root);
+    spawnSync('git', ['config', 'user.name', 'ann'], { cwd: root });
+    const f = (...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: root, encoding: 'utf-8', env: { ...process.env, FACET_WRITER: 'ann' } });
+    f('flow', 'open', 'A', '--route', '', '--force');
+    for (const s of ['open', 'map', 'red']) {
+        f('flow', 'start', s);
+        f('flow', 'end', s, '--status', 'DONE', '--force');
+    }
+    const journal = () => readJournal(path.join(root, '.facet', 'journal'));
+    return { root, f, journal };
+}
+
+test('the person is asked in commands to paste: this item, their name, a check through facet owner run', () => {
+    const { f } = project();
+    const ask = f('flow', 'next').stdout;
+    assert.match(ask, /full-run: the full acceptance run for A\n {4}run: facet owner run full-run --item A --by ann\n/);
+    assert.match(ask, /caps: raise caps of A if needed\n {4}when done: facet flow did caps --item A --by ann/);
+    assert.doesNotMatch(ask, /<id>|<name>|<item>|<ITEM>/);
+});
+
+test('owner run: the check runs in the person\'s terminal; output kept, exit recorded as theirs, the action done', () => {
+    const { root, f, journal } = project();
+    const r = f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /42 passed/, 'the output is shown');
+    const ev = journal().filter((e) => e.kind === 'evidence' && e.name === 'full').at(-1);
+    assert.deepEqual([ev.ok, ev.imported.by, ev.isolation, ev.receipt.exit], [true, 'ann', 'declared:ann', 0]);
+    assert.match(fs.readFileSync(path.join(root, ev.imported.log), 'utf-8'), /42 passed/, 'and kept');
+    assert.ok(journal().some((e) => e.kind === 'owner.done' && e.action === 'full-run' && e.by === 'ann'));
+    assert.doesNotMatch(f('flow', 'next').stdout, /full-run:/, 'no longer asked');
+});
+
+test('owner run: a failing run is recorded and the action stays open; nothing runs for an agent or on a dirty tree', () => {
+    const failing = project("console.log('3 failed'); process.exit(3)");
+    const r = failing.f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /full exit 3 — recorded; full-run is not marked done/);
+    assert.equal(failing.journal().filter((e) => e.kind === 'evidence' && e.name === 'full').at(-1).ok, false);
+    assert.ok(!failing.journal().some((e) => e.kind === 'owner.done'));
+
+    const { root, f } = project();
+    assert.match(f('owner', 'run', 'full-run', '--item', 'A', '--by', 'slice-builder').stderr, /names the person who ran it/);
+    write(root, 'full.js', 'changed and not committed');
+    assert.match(f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann').stderr, /commit first/);
+    assert.equal(fs.existsSync(path.join(root, 'ran.txt')), false, 'refused before the long run, not after it');
+    assert.match(f('owner', 'run', 'caps', '--item', 'A', '--by', 'ann').stderr, /caps names no check to run — do it yourself, then: facet flow did caps --item A --by NAME/);
+});

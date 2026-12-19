@@ -16,7 +16,7 @@
 //   facet ci-verify [--min-level L2] [--post-pr]     one CI run against a change (the GitHub Action)
 //   facet trace --spec a.md --tests dir,file [--plan] specification clauses ↔ tests that claim them
 //   facet render --dir DIR [--check]                 every role/phase loadout as a file (for agents without a shell)
-//   facet flow open|next|start|end|verdict|answer|close|status|resume    orchestration from the journal
+//   facet flow open|next|start|end|verdict|ask|answer|close|status|resume    orchestration from the journal
 //   facet note "done …; next …"                      a checkpoint in the running step
 //   facet mem add|recall|list|retire                 memory tied to territory, anchored and earned
 //   facet cost import TRANSCRIPT… | report           where the tokens went
@@ -40,7 +40,7 @@
 //   facet criteria check|approve|list [--brief FILE]          numbered acceptance criteria, approved once
 //   facet origin --criterion A3 --from return|human|defect    the step a finding came from, measured where it can be
 //   facet echo check STEP                                     did the agent understand the brief, before it starts
-//   facet owners · experiment · benchmark · journal repair
+//   facet owners · owner run <id> · experiment · benchmark · journal repair
 //   facet init [--minimal] [--claude] · facet demo · facet hypotheses [--write FILE]
 //   facet explain --for dev|lead|client|auditor [--lang en|pl|ru] [--html FILE] · facet fitness [--accept] · facet handoff check STEP
 //   facet qa plan|bug|charter|readiness · facet decide new|check|list
@@ -63,13 +63,14 @@ import { renderTrace, trace } from '../lib/trace.mjs';
 import { opsCommands } from './ops.mjs';
 import { setupCommands } from './setup.mjs';
 import { EXIT_CAP, excerpt, ledgerStatus, readLedger, run } from '../lib/thrift.mjs';
-import { safeEnv } from '../lib/shell.mjs';
+import { safeEnv, withItem } from '../lib/shell.mjs';
 import { docProblems, docWarnings, ratingFindings, ratingSources } from '../lib/docaudit.mjs';
 import { ciVerify } from '../lib/ci-verify.mjs';
 import { resolveItemId } from '../lib/github-context.mjs';
 import { changedAndNew, gitPaths } from '../lib/gitpaths.mjs';
 import { auditLines, readTerritories } from '../lib/territory.mjs';
 import { postPrComment, renderPrReport } from '../lib/explain-pr.mjs';
+import { usage } from '../lib/help.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CWD = process.cwd();
@@ -155,7 +156,15 @@ const commands = {
     },
     async run() {
         if (!rest.length) fail('run: facet run [--item ID] -- <command>');
-        const result = await run(rest, { cwd: CWD, env: safeEnv({ allow: project.govern?.env ?? [] }), timeoutSec: Number(opt('timeout', 300)), ledger: ledgerFile, logDir: path.join(itemDir, 'logs'), caps: caps(), maxRepeat: Number(opt('max-repeat', 3)) });
+        // the command of a registered check keeps that check's time limit (field report, December: a 40-minute check cut
+        // at the default 300 s) unless --timeout says otherwise
+        const same = (a, b) => String(a).trim().replace(/\s+/g, ' ') === String(b).trim().replace(/\s+/g, ' ');
+        const registered = Object.entries(project.govern?.checks ?? {}).map(([name, c]) => ({ name, run: typeof c === 'object' ? c.run : c, timeout: typeof c === 'object' ? Number(c.timeout) || null : null })).find((c) => c.run && (same(c.run, rest.join(' ')) || (item && same(withItem(c.run, item), rest.join(' ')))));
+        // as facet check gives it: its own limit, else 600 s
+        const limit = Number(opt('timeout', registered ? registered.timeout ?? 600 : 300));
+        if (registered && !opt('timeout')) console.log(`run: this is the registered check "${registered.name}" — its time limit, ${limit} s${registered.timeout ? '' : ' (it sets none: the default of facet check)'}; recorded as evidence only through facet check ${registered.name}`);
+        else if (registered?.timeout && limit < registered.timeout) console.log(`run: --timeout ${limit} s is shorter than the ${registered.timeout} s the check "${registered.name}" is given`);
+        const result = await run(rest, { cwd: CWD, env: safeEnv({ allow: project.govern?.env ?? [] }), timeoutSec: limit, ledger: ledgerFile, logDir: path.join(itemDir, 'logs'), caps: caps(), maxRepeat: Number(opt('max-repeat', 3)) });
         console.log(result.text);
         if (opt('evidence')) evidence(opt('evidence'), result.exit === 0, `exit ${result.exit}`);
         process.exit(result.exit);
@@ -352,6 +361,15 @@ commands.surface = () => {
     const report = { since, file: usagePath, usage: usageReport(uses, known, { since }), agents: surfaceOfAgents() };
     console.log(flag('json') ? JSON.stringify(report, null, 2) : renderSurface(report));
 };
+// --help or -h anywhere before "--", and `facet help [command]`: the usage, and nothing is run — no check, no journal
+// event, no count of use (field report, December: `facet check --help` started a 35-minute run of every check)
+if (own.includes('--help') || own.includes('-h') || command === 'help' || command === '-h') {
+    const named = command === 'help' || command === '-h' ? positional.find((p) => p !== '-h') : command;
+    const sub = command === 'help' ? positional[1] : positional.find((p) => p !== '-h');
+    const u = usage(KIT, { command: named, sub, commands: Object.keys(commands).sort(), subs: { flow: flowNames() } });
+    console.log(u.text);
+    process.exit(u.known ? 0 : 2);
+}
 if (!process.env.CI && command && commands[command] && project.usage !== false && command !== 'surface') {
     try {
         fs.mkdirSync(path.dirname(usagePath), { recursive: true });

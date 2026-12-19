@@ -1,0 +1,2 @@
+### Added
+- **Active time and stop causes in the pilot report** (field data, 0.9.0). `facet pilot report` splits an item's calendar hours into the hours a step ran (`activeHoursMedian`) and the waiting (`waitHoursMedian`), and gives every unplanned stop one cause (`stopCauses`: territory, checks, files, handoff, gates, question, blocked) — so a report shows whether an item was slow or only waited, and which fix would take the most stops away. The release conditions are unchanged.

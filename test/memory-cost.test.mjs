@@ -91,6 +91,7 @@ test('cost: streamed duplicates count once; usage is attributed to the step it h
     assert.equal(r.shares.wasted, +(1500 / r.total.tokens).toFixed(3));
     assert.equal(r.money, null);
     assert.match(renderCost(r), /no price table: tokens only/);
+    assert.match(renderCost(r), /without cache reads: [\d.k]+ of [\d.k]+ tokens · for money, give each model its price per million tokens in facet\.json/);
     assert.equal(price({ model: 'claude-haiku-5', input: 1e6, output: 1e6 }, { haiku: { input: 1, output: 5 } }), 6);
     assert.equal(price({ model: 'other' }, { haiku: { input: 1 } }), null);
 });

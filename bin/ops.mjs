@@ -1,6 +1,6 @@
 // The journal-based commands of `facet`: flow, note, mem, cost, eval, retro, plan, timeline, journal.
 // Kept apart from facet.mjs so that neither file grows past what a person reads in one sitting.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { changedAndNew, gitPaths } from '../lib/gitpaths.mjs';
 import os from 'node:os';
@@ -36,7 +36,7 @@ import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDec
 import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
 import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
-import { blocking, changedSinceStart, checkHandoff, coveredBy, dirtyAtStart, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
+import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
 import { checkOwners, outsideTerritory, renderOwners, resolveOwners } from '../lib/ownership.mjs';
@@ -54,6 +54,7 @@ import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
 import { checkGates, pilotMetrics, renderGates } from '../lib/pilot.mjs';
+import { markNow, stepFiles } from '../lib/segments.mjs';
 import { agentSurface } from '../lib/surface.mjs';
 import { kindOf, readSarif, requiredScanRules, scanExceptions } from '../lib/sarif.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
@@ -246,7 +247,43 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     };
     // the latest evidence per name for an item, and the configured command of each check
     const latestEvidence = (item) => Object.fromEntries(ofItem(events(), item).filter((e) => e.kind === 'evidence').map((e) => [e.name, e]));
+    /**
+     * The first session of a forecast: the configured schedule.start only while it is still ahead — a start that has passed
+     * put every session and every "likely" date in the past (field report, December: "v0.9 likely" on a November date).
+     * An explicit --start is taken as given.
+     */
+    const planStart = (configured) => {
+        const today = new Date().toISOString().slice(0, 10);
+        return configured && /^\d{4}-\d{2}-\d{2}$/.test(configured) && configured > today ? configured : today;
+    };
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
+    /** A run a person makes outside the agents' budget is recorded only for a registered check, by a person, of this commit with a clean tree (field report 44). */
+    const personRunAllowed = (name, by, commit) => {
+        if (!checkNames().includes(name)) fail(`evidence import: "${name}" is not a registered check (known: ${checkNames().join(', ')})`);
+        const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
+        if (!by || agents.has(by)) fail('evidence import: --by names the person who ran it — not an agent of the route');
+        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+        const at = commit ?? head;
+        if (!head || !at || !head.startsWith(at) && !at.startsWith(head.slice(0, at.length))) fail(`evidence import: the run was made on ${at}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
+        const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter(notKit);
+        if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
+        return head;
+    };
+    /** The person's name for a pasted command: git's user.name, quoted for the shell; else a placeholder they fill in. */
+    const personName = () => {
+        const n = spawnSync('git', ['config', 'user.name'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+        return n ? (/^[\w.@-]+$/.test(n) ? n : `'${n.replace(/'/g, "'\\''")}'`) : '<your name>';
+    };
+    const recordPersonRun = (item, name, { by, file, exit, note }) => {
+        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+        const cmdOf = commandOf(name);
+        const text = fs.readFileSync(file);
+        const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
+        fs.mkdirSync(path.dirname(kept), { recursive: true });
+        fs.copyFileSync(file, kept);
+        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, commit: head, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
+        console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on ${head.slice(0, 10)}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
+    };
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
     /**
@@ -300,8 +337,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
      */
     const territoriesNow = () => (!project.owners && project.territories ? readTerritories(readJson(path.resolve(CWD, project.territories), {})) : null);
     const ownersManifest = () => project.owners ?? (project.territories ? null : readJson(path.resolve(CWD, 'owners.json'), null));
-    /** The files a step of the item changed itself: since its first snapshot when one was taken, else the uncommitted files not as they were at its first start; null outside git. */
+    /**
+     * The files a step of the item changed itself. By the marks of the journal when every run of the step started with
+     * one (lib/segments.mjs: what changed while it was the step running — not before it, not in an assist or an owner
+     * action, not by a commit); for a journal from before marks, since its first snapshot when one was taken, else the
+     * uncommitted files not as they were at its first start.
+     */
     const ownSince = (item, stepId, mine = ofItem(events(), item)) => {
+        const seg = stepFiles(CWD, events(), item, stepId);
+        if (seg.complete) return { base: null, files: seg.files, marked: true, segments: true };
         const base = firstSnapshotRef(CWD, { item, step: stepId }) ?? snapshotRef(CWD, { item, step: stepId });
         if (base) return { base, files: changedSince(CWD, base) };
         const first = mine.find((e) => e.kind === 'step.start' && e.step === stepId);
@@ -326,6 +370,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         };
         const changed = mineOnly(files);
         return { base, changed, checks: checkFileChanges(changed, govern.checkFiles ?? CHECK_FILES) };
+    };
+    /** The check files a person approved for this step (check-files:<step>) whose content is still the approved one. */
+    const seenChecks = (mine, stepId, agent) => {
+        const covers = mine.filter((e) => e.kind === 'approval' && e.what === `check-files:${stepId}` && e.by && e.by !== agent && e.covers).map((e) => e.covers);
+        if (!covers.length) return new Set();
+        const now = contentHashes(CWD, [...new Set(covers.flatMap((c) => Object.keys(c)))]);
+        return new Set(covers.flatMap((c) => Object.keys(c).filter((f) => now[f] === c[f])));
     };
     const gatesFor = (item, stepId, step) => {
         const ev = events();
@@ -361,16 +412,21 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (govern.territory === 'enforce' && (manifest || terr) && step.agent && ['design', 'red', 'spec', 'probe', 'build', 'ops'].includes(stepId)) {
             const own = ownSince(item, stepId, mine).files.filter(notKit);
             const approvals = mine.filter((e) => e.kind === 'approval' && e.by && e.by !== step.agent).map((e) => e.what);
+            // a person who approved this step's change of the checks saw each of those files as it is now: that one approval
+            // also lets the agent change them — one decision for one move, not an H2 round and then a territory round
+            // (field report, December). Only a file whose content is still the approved one; never a forbidden path
+            const seen = seenChecks(mine, stepId, step.agent);
+            const checkFile = (f) => checkFileChanges([f], govern.checkFiles ?? CHECK_FILES).length > 0;
             // the approval a hint offers is the file itself, not its folder: the narrowest permission that does the job
-            const approve = (file) => `a person allows this file: facet approve territory:${step.agent}:${file} --item ${item} --by <name>`;
+            const approve = (file) => `a person allows this file: facet approve territory:${step.agent}:${file} --item ${item} --by <name>${['build', 'ops'].includes(stepId) && checkFile(file) ? ` — or, as a change of the checks, facet approve check-files:${stepId} --item ${item} --by <name> (covers H2 and this territory)` : ''}`;
             if (terr) {
                 // territories: any agent whose own patterns match may change the file; a forbidden path is refused whatever they say
-                const rs = refusals(own, terr, { agent: step.agent, approvals, forbidden: govern.forbidden ?? DEFAULT_FORBIDDEN, exists: (f) => fs.existsSync(path.join(CWD, f)) });
+                const rs = refusals(own, terr, { agent: step.agent, approvals, forbidden: govern.forbidden ?? DEFAULT_FORBIDDEN, exists: (f) => fs.existsSync(path.join(CWD, f)) }).filter((r) => r.why === 'forbidden' || !seen.has(r.file));
                 for (const r of rs.slice(0, 8)) {
                     if (r.why === 'forbidden') out.push({ kind: 'forbidden', what: `${r.file} is a forbidden path (${r.pattern})`, fix: 'undo it — neither a territory nor an approval lifts a forbidden path; only a person can, with --force --by <name>, and it is recorded' });
                     else out.push({ kind: 'territory', what: r.why === 'other' ? `${r.file} may be changed by ${r.agents.join(', ')}, not by ${step.agent}` : `${r.file} is in no agent's territory`, fix: r.why === 'other' ? `hand it to ${r.agents.join(' or ')} and undo it, or ${approve(r.file)}` : `add it to ${step.agent}'s paths in ${project.territories}, or ${approve(r.file)}` });
                 }
-            } else for (const o of outsideTerritory(own, manifest, { agent: step.agent, approvals }).slice(0, 8)) {
+            } else for (const o of outsideTerritory(own, manifest, { agent: step.agent, approvals }).filter((o) => !seen.has(o.file)).slice(0, 8)) {
                 out.push({ kind: 'territory', what: `${o.file} is ${o.owner ? `${o.owner}'s` : o.conflict ? `claimed by ${o.conflict.join(' and ')}` : 'nobody\'s'}, not ${step.agent}'s`, fix: `hand it to ${o.owner ?? 'its owner'} and undo it, or ${approve(o.file)}` });
             }
         }
@@ -384,7 +440,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // an approval covers the content the person saw, across restarts of the step; a new change needs a new one.
             // An approval recorded before content hashes (no `covers`) counts as before: only after the step's last start
             const lifted = mine.some((e, i) => byPerson(e) && (e.covers ? approvalCovers(e.covers, hashes) : i > since));
-            if (checks.length && !lifted) out.push({ kind: 'H2', what: `${stepId} changed the checks it is judged by: ${checks.slice(0, 5).join(', ')}`, fix: `undo those changes, or a person approves them as they are now: facet approve check-files:${stepId} --by <name> --note "<why>"` });
+            if (checks.length && !lifted) out.push({ kind: 'H2', what: `${stepId} changed the checks it is judged by: ${checks.slice(0, 5).join(', ')}`, fix: `undo those changes, or a person approves them as they are now: facet approve check-files:${stepId} --by <name> --note "<why>"${govern.territory === 'enforce' ? ` (the same approval lets ${step.agent} change these files under the territories)` : ''}` });
             const holes = placeholderLines(addedLines(CWD, changed.filter((f) => !checks.includes(f)), base ?? 'HEAD'), govern.placeholders ?? PLACEHOLDERS);
             for (const h of holes.slice(0, 8)) out.push({ kind: 'H4', what: `${h.file}: "${h.text}"`, fix: 'a placeholder where the work should be — do the work, or end the step BLOCKED and say what is missing' });
         }
@@ -669,7 +725,16 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (n.action === 'close') return `CLOSE ${n.item}: every step is done → facet flow close ${at}`;
         if (n.action === 'ask') return `ASK THE USER (${n.item} / ${n.step}): ${n.question}\nafter the answer: facet flow answer ${n.step} ${at}`;
         if (n.action === 'manual') return `DO IT YOURSELF (${n.item} / ${n.step}): ${n.what}\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE`;
-        if (n.action === 'owner') return `ASK THE USER — yours to do before ${n.step} (${n.item}), all at once:\n${n.actions.map((a) => `  ${a.id}: ${a.do}${a.why ? ` — ${a.why}` : ''}`).join('\n')}\nafter each: facet flow did <id> ${at} --by <name>`;
+        // every line a command the person can paste as it is (field report, December): this item's id in place of <item>,
+        // the person's name from git when known, and a check run through facet owner run — output kept, exit code recorded
+        if (n.action === 'owner') {
+            const who = personName();
+            const fill = (t) => String(t).replace(/<item>|<ITEM>|\{item\}|\$ITEM\b/g, n.item);
+            return [`ASK THE USER — yours to do before ${n.step} (${n.item}), all at once:`, ...n.actions.flatMap((a) => [
+                `  ${a.id}: ${fill(a.do)}${a.why ? ` — ${a.why}` : ''}`,
+                a.check ? `    run: facet owner run ${a.id} ${at} --by ${who}` : `    when done: facet flow did ${a.id} ${at} --by ${who}`,
+            ]), ...(who.startsWith('<') ? ['(--by is your name, as a person — not an agent)'] : [])].join('\n');
+        }
         if (n.action === 'judge') return `JUDGE (${n.item} / ${n.step}): facet flow judge ${at}\nno agent: the tool re-runs the red check and the project's checks and records the verdict itself`;
         if (n.action === 'gates') return `CALL IN PARALLEL (${n.item} / ${n.step}): ${n.agents.join(', ')} — save each report to the item folder\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE|BLOCKED --for <agent that must fix>`;
         if (n.action === 'resume') {
@@ -682,6 +747,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             n.interrupted ? 'the previous attempt was interrupted: pass the output of `facet flow resume` to the agent' : null,
             n.phase ? `rules: ${fs.existsSync(path.resolve(CWD, rendered, `${n.agent}.${n.phase}.md`)) ? `${rendered}/${n.agent}.${n.phase}.md` : `facet compose --role ${n.agent} --phase ${n.phase}`}` : null,
             `before: facet flow start ${n.step} ${at}${n.assist ? ` --assist ${n.assist}` : ''}`,
+            // A3 is asked for where the judge is called, not only in its own rules (field report, December: every verdict was
+            // recorded as unmeasured, because nothing on the route asked for the measurement)
+            n.verdict && !n.auto && (govern.measureFirst ?? 'warn') !== 'off' ? `measure first: ${n.agent} runs the checks itself (facet check ${at}), then records it — facet flow measured ${at} — and only then reads the handoffs; a verdict without it is recorded as unmeasured${govern.measureFirst === 'on' ? ', and refused' : ''}` : null,
             `after:  facet flow end ${n.step} ${at} --status DONE|BLOCKED|NEEDS-USER [--tokens N] [--for <agent>] [--question "…"]`,
         ].filter(Boolean).join('\n');
     }
@@ -773,7 +841,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const withheld = drawWithholding(item, steps);
             // what only the person can do in this item, declared by the project (facet.json "owner"): said now, asked when due (field report 26)
             const onRoute = new Set([...steps.map((s) => s.id), 'close']);
-            const ownerActions = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why }));
+            const ownerActions = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why, check: typeof a.check === 'string' ? a.check : undefined }));
             say({ kind: 'item.open', item, owner: ownerActions.length ? ownerActions : undefined, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, risk: known.risk ?? undefined, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
             if (withheld) console.log(`this item goes without ${withheld.ref} (seeded draw, p=${withheld.p}); its backstop is enforced by the policy — nothing is announced to the agents`);
             const yours = [...ownerActions.map((a) => `before ${a.before}: ${a.do}`), ...steps.filter((s) => s.manual).map((s) => `${s.id}: ${s.manual}`)];
@@ -784,6 +852,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const n = item ? upcoming(item) : { action: 'open' };
             console.log(flag('json') ? JSON.stringify(n, null, 2) : describe(n));
         },
+        /** flow start <step> [--item ID] [--assist STEP] [--model M] [--run ID] [--force --by NAME --reason "…"]: the step begins; out of turn only with --force, recorded. */
         start() {
             const item = theItem();
             const stepId = positional[1];
@@ -794,11 +863,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (n.step !== stepId && !flag('force')) fail(`flow start: the next step of ${item} is "${n.step ?? n.action}", not "${stepId}". Steps are not skipped; --force records an exception.`);
             const { model } = n.step === stepId && n.model ? n : pickModel(step, state);
             const rules = rulesFor(step, item);
-            // what was already uncommitted at the step's first start is not its own change (H2, H4, the handoff's "Files changed")
-            const watched = ['red', 'spec', 'probe', 'build', 'ops'].includes(stepId) && !ofItem(events(), item).some((e) => e.kind === 'step.start' && e.step === stepId) && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status === 0;
-            const dirty = watched ? dirtyAtStart(CWD) : undefined;
             checkForceBy();
-            say({ kind: 'step.start', item, step: stepId, agent: step.agent, dirty: dirty && Object.keys(dirty).length <= 5000 ? dirty : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined, left: rules.left, example: rules.example });
+            // the state of the tree at every start — every step, every attempt, an assist too: what changes from here on,
+            // while this step runs, is its own (H2, H4, territory, the handoff's "Files changed"); what was there before is not
+            say({ kind: 'step.start', item, step: stepId, agent: step.agent, mark: markNow(CWD, events()) ?? undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined, left: rules.left, example: rules.example });
             if (n.step !== stepId) forcedByPerson(item, `${stepId} started out of turn`);
             if (rules.file) console.log(`rules for this step (give the agent this file instead of its usual one): ${path.relative(CWD, rules.file)}`);
             if (rules.model) console.log(`model for this step, set by an experiment: ${rules.model} — call the agent on it`);
@@ -809,6 +877,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             console.log(`${item} / ${stepId} started${step.agent ? ` (${step.agent}${opt('model', model) ? `, ${opt('model', model)}` : ''})` : ''}`);
         },
+        /** flow end <step> --status DONE|BLOCKED|NEEDS-USER|INTERRUPTED [--item ID] [--tokens N] [--question "…"] [--force --by NAME --reason "…"]: the step ends; DONE is refused while its handoff or gates fail — every reason at once. */
         end() {
             const item = theItem();
             const stepId = positional[1];
@@ -818,16 +887,17 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!step || step.status !== 'running') fail(`flow end: ${item} / ${stepId} is not running`);
             if (!['DONE', 'BLOCKED', 'NEEDS-USER', 'INTERRUPTED'].includes(status)) fail('flow end: --status DONE|BLOCKED|NEEDS-USER|INTERRUPTED');
             checkForceBy();
+            // everything that keeps the step from DONE is said at once (field report 41, and December: refusals came in
+            // layers): the agent fixes it in one round, not one problem per round
+            const refused = [];
             // a step that owns criteria does not finish without an echo that passed after it started (plan 2.9)
             if (status === 'DONE' && !flag('force')) {
                 const mineNow = ofItem(events(), item);
                 const owned = (approvedCriteria(mineNow, item)?.criteria ?? []).filter((c) => c.by === stepId);
                 const since = mineNow.map((e, i) => [e, i]).filter(([e]) => e.kind === 'step.start' && e.step === stepId).at(-1)?.[1] ?? -1;
                 const passed = mineNow.slice(since + 1).some((e) => e.kind === 'echo' && e.step === stepId && e.ok);
-                if (owned.length && !passed) fail(`flow end: ${stepId} owns criteria ${owned.map((c) => c.id).join(', ')} and has no echo that passed — the agent writes echo.json before its first action, then: facet echo check ${stepId} --item ${item}`);
+                if (owned.length && !passed) refused.push(`${stepId} owns criteria ${owned.map((c) => c.id).join(', ')} and has no echo that passed — the agent writes echo.json before its first action, then: facet echo check ${stepId} --item ${item}`);
             }
-            // everything that keeps the step from DONE is said at once (field report 41): the agent fixes it in one round, not one problem per round
-            const refused = [];
             // what a --force passes over is written down with the step's end: which check, which file (one line each)
             const overrode = [];
             // the handoff is checked while its author is still in the room, not an hour later by the inspector
@@ -879,9 +949,16 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                     overrode.push(...g.map((p) => `${p.kind} ${p.what}`));
                 }
             }
+            // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is
+            // kept beside it. Only a handoff written in this run counts — a question left from an earlier run is stale, and
+            // must not beat the --question given now (field report, December)
+            const lastStart = ofItem(events(), item).filter((e) => e.kind === 'step.start' && e.step === stepId).at(-1)?.at;
+            const fresh = hfile && fs.existsSync(hfile) && (!lastStart || fs.statSync(hfile).mtimeMs >= Date.parse(lastStart) - 2000);
+            const written = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
+            const hq = fresh ? written : null;
+            // a person is asked something: NEEDS-USER without a question leaves them "see the handoff" and nothing to answer
+            if (status === 'NEEDS-USER' && !hq && !opt('question')?.trim()) refused.push(`NEEDS-USER needs the question for the person: "## Question" in ${hfile ? path.relative(CWD, hfile) : 'the step\'s handoff'} written in this run, or --question "…"${written && !fresh ? ' (the handoff\'s "## Question" is from before this run of the step)' : ''}`);
             if (refused.length) fail(`${refused.join('\n\n')}\n\nflow end: the step is not DONE. Give all of these lines to ${step.agent ?? 'the step'} at once and end the step again (or --force --reason "…", recorded and shown by facet assure and facet trust).`, 1);
-            // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is kept beside it
-            const hq = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
             // the step's tokens from the agents' own transcripts when none were typed (field report 42): every run of the step since it started, summed
             let tokens = opt('tokens') ? Number(opt('tokens')) : undefined;
             let tokensFrom = tokens !== undefined ? 'reported' : undefined;
@@ -903,7 +980,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 }
             }
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            // and at its end: what changes after it is not this step's
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
             if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
@@ -1000,8 +1078,19 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!a) fail(`flow did: no action "${id}" of the person in ${item} (${state?.owner.map((x) => x.id).join(', ') || 'none declared'})`);
             const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
             if (!opt('by') || agents.has(opt('by'))) fail('flow did: --by names the person who did it — not an agent');
-            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: opt('note') });
+            // what the person changed for it is theirs, not the step's that ran before (field report, December)
+            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: opt('note'), mark: markNow(CWD, events()) ?? undefined });
             console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
+        },
+        /** flow ask <step> --question "…" [--by NAME]: say again what a waiting step asks — when the recorded question is wrong or missing, without running the agent again. */
+        ask() {
+            const item = theItem();
+            const stepId = positional[1];
+            const step = itemState(events(), item)?.steps.find((s) => s.id === stepId);
+            if (!step || !['needs-user', 'blocked'].includes(step.status)) fail(`flow ask: ${item} / ${stepId} is not waiting for an answer`);
+            if (!opt('question')?.trim()) fail('flow ask: --question "…" — what the person is asked');
+            say({ kind: 'question', item, step: stepId, text: opt('question').trim(), by: opt('by'), was: step.question ?? undefined });
+            console.log(describe(upcoming(item)));
         },
         answer() {
             const item = theItem();
@@ -1058,6 +1147,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const item = theItem(false);
             if (!item) return void console.log(`no open item${me ? ` held by ${me}` : ''} · ${openItems(events()).length} open in all · ${closedItems(events()).length} closed`);
             const state = itemState(events(), item);
+            // an id that was never opened is said as such, not a TypeError (field report, December)
+            if (!state) fail(`${item} is not opened: facet flow open ${item}${openItems(events()).length ? ` (open: ${openItems(events()).join(', ')})` : ''}`, 2);
             const ad = adaptationsOf(events(), item);
             const watched = watchOf(item);
             const flags = watchLines(watched);
@@ -1253,7 +1344,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const items = routing();
             if (!Object.keys(items).length) fail('plan: no items — set "facetkit": { "routing": "<file with { items: { ID: { deps, tier, version } } }>" }');
             const s = project.schedule ?? {};
-            const p = plan(items, events(), { capacity: Number(opt('capacity', s.capacity ?? 120)), perWeek: Number(opt('per-week', s.perWeek ?? 3)), start: opt('start', s.start ?? new Date().toISOString().slice(0, 10)), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 });
+            const p = plan(items, events(), { capacity: Number(opt('capacity', s.capacity ?? 120)), perWeek: Number(opt('per-week', s.perWeek ?? 3)), start: opt('start') ?? planStart(s.start), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 });
             if (positional[0] === 'next') return void console.log(sessionPlan(p, items).join('\n') || 'nothing left to schedule');
             const text = renderPlan(p, items);
             if (opt('write')) fs.writeFileSync(path.resolve(CWD, opt('write')), text);
@@ -1345,6 +1436,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // 1: something blocks; 2: nothing blocks, but part of the change was not read — absence of findings is not a pass
             process.exit(r.blocking ? 1 : r.partial ? 2 : 0);
         },
+        /** check [NAME…] [--item ID] [--stale]: run the project's checks and record each as evidence — the names given, else every configured check; --stale only what changed sources touch. */
         async check() {
             const item = theItem();
             let wanted = positional.length ? positional : checkNames();
@@ -1357,6 +1449,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 console.log(`check: running only what changed sources touch: ${wanted.join(', ')}`);
             }
             if (!wanted.length) fail('check: configure "facetkit": { "govern": { "checks": { "name": "command" } } } or an extension with checks');
+            // a bare `facet check` is the inspector's full run: said before it starts, so nobody waits half an hour by mistake
+            if (!positional.length && !flag('stale')) console.log(`check: no name given — running every configured check: ${wanted.join(', ')} (one of them: facet check <name>; usage: facet check --help)`);
             let failed = 0;
             for (const name of wanted) {
                 const { ok } = await settledCheck(item, name);
@@ -1482,26 +1576,40 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const [sub, name] = positional;
             if (sub !== 'import' || !name) fail('evidence: facet evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note "…"]');
             const item = theItem();
-            if (!checkNames().includes(name)) fail(`evidence import: "${name}" is not a registered check (known: ${checkNames().join(', ')})`);
-            const by = opt('by');
-            const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
-            if (!by || agents.has(by)) fail('evidence import: --by names the person who ran it — not an agent of the route');
+            personRunAllowed(name, opt('by'), opt('commit'));
             const file = opt('log') && path.resolve(CWD, opt('log'));
             if (!file || !fs.existsSync(file)) fail('evidence import: --log FILE — the whole output of the run, as it was printed');
             if (opt('exit') === undefined || !/^\d+$/.test(String(opt('exit')))) fail('evidence import: --exit N — the exit code of the run');
-            const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
-            const commit = opt('commit') ?? head;
-            if (!head || !commit || !head.startsWith(commit) && !commit.startsWith(head.slice(0, commit.length))) fail(`evidence import: the run was made on ${commit}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
-            const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter(notKit);
-            if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
-            const cmdOf = typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name];
-            const exit = Number(opt('exit'));
-            const text = fs.readFileSync(file);
-            const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
-            fs.mkdirSync(path.dirname(kept), { recursive: true });
-            fs.copyFileSync(file, kept);
-            say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, commit: head, note: opt('note'), log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
-            console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on ${head.slice(0, 10)}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
+            recordPersonRun(item, name, { by: opt('by'), file, exit: Number(opt('exit')), note: opt('note') });
+        },
+        /** owner run <id> --item ID --by NAME: an owner action that is a registered check (its "check" in facet.json "owner"), run here in the person's terminal — the output shown and kept, the exit code recorded as the person's evidence, the action done when it passes. */
+        async owner() {
+            const [sub, id] = positional;
+            if (sub !== 'run' || !id) fail('owner: facet owner run <action id> --item ID --by NAME — an owner action that names a check');
+            const item = theItem();
+            const a = itemState(events(), item)?.owner.find((x) => x.id === id);
+            if (!a) fail(`owner run: no action "${id}" of the person in ${item} (${itemState(events(), item)?.owner.map((x) => x.id).join(', ') || 'none declared'})`);
+            if (!a.check) fail(`owner run: ${id} names no check to run — do it yourself, then: facet flow did ${id} --item ${item} --by NAME (or give the action "check": "<name>" in facet.json "owner")`);
+            // what would refuse the record is said before a long run, not after it
+            personRunAllowed(a.check, opt('by'));
+            const cmd = commandOf(a.check);
+            if (!cmd) fail(`owner run: ${a.check} is not a command check — run it yourself and import it: facet evidence import ${a.check} --item ${item} --log FILE --exit N --by NAME`);
+            const file = path.join(work, item, 'logs', `owner-${id}-${Date.now()}.log`);
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            const log = fs.createWriteStream(file);
+            console.log(`owner run: ${id} = ${a.check}: ${cmd}\n  (the output goes here and to ${path.relative(CWD, file)})`);
+            const exit = await new Promise((resolve) => {
+                const p = spawn(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), shell: true });
+                p.stdout.on('data', (d) => { process.stdout.write(d); log.write(d); });
+                p.stderr.on('data', (d) => { process.stderr.write(d); log.write(d); });
+                p.on('error', (e) => { log.write(`\n${e.message}\n`); resolve(127); });
+                p.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+            });
+            await new Promise((resolve) => log.end(resolve));
+            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}` });
+            if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Fix it and run again, or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
+            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0` });
+            console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
         },
         /** red <check> [--item ID]: the red receipt (field report 37) — a registered check seen failing before the build; the judge of a fix runs it again. */
         async red() {
@@ -1525,7 +1633,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             if (flag('json')) return void console.log(JSON.stringify(report, null, 2));
             const line = (name, x) => `${name.padEnd(6)} ${String(x.items).padStart(3)} item(s) · ${x.hoursMedian ?? '—'} h median · ${x.stopsPerItem ?? '—'} stops/item, unplanned median ${x.unplannedMedian ?? '—'}, ${x.manyStopsShare === null ? '—' : `${Math.round(x.manyStopsShare * 100)} %`} with 3+ · ${x.startsPerItem ?? '—'} step starts/item · first pass ${x.firstPass === null ? '—' : `${Math.round(x.firstPass * 100)} %`} · ${x.stalls} stall(s) · ${x.forcedPerItem ?? '—'} forced/item · ${x.tokensMedian ?? '—'} tokens median`;
-            console.log([`closed ${m.since ?? 'from the start'} → ${m.until ?? 'now'}`, line('all', m.all), line('fixes', m.fix)].join('\n'));
+            // the calendar hours split, and what the unplanned stops were: which fix would take the most of them away
+            const why = (name, x) => `${''.padEnd(6)} ${x.activeHoursMedian ?? '—'} h a step ran, ${x.waitHoursMedian ?? '—'} h waiting (medians) · unplanned stops: ${Object.entries(x.stopCauses).filter(([, n]) => n).map(([c, n]) => `${c} ${n}`).join(', ') || 'none'}`;
+            console.log([`closed ${m.since ?? 'from the start'} → ${m.until ?? 'now'}`, line('all', m.all), why('all', m.all), line('fixes', m.fix), why('fixes', m.fix)].join('\n'));
         },
         /** release check <version> [--report FILE]: the version's release conditions (release-gates.json) against a pilot report (P1). */
         release() {
@@ -1559,7 +1669,11 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!positional[0] || !opt('reason') || !opt('by')) fail('waive: facet waive <rule id> --reason "…" --by <person> — a waiver is a named human decision');
             if (!policy().some((r) => r.id === positional[0])) fail(`waive: no rule "${positional[0]}" (rules: ${policy().map((r) => r.id).join(', ')})`);
             // what the person saw: the waiver covers that much and no more (a later forced step needs its own decision)
-            const seen = judged(item).results.find((r) => r.id === positional[0])?.got;
+            const result = judged(item).results.find((r) => r.id === positional[0]);
+            const seen = result?.got;
+            // a waiver accepts a failure a person saw (field report, December): an unknown cannot be accepted, only established —
+            // a waiver of one is a dead record that only lowers the level (the evaluation never lets it cover an unknown)
+            if (result?.unknown) fail(`waive: ${positional[0]} is UNKNOWN for ${item} — nothing was measured to accept; establish it first (${result.why})`);
             say({ kind: 'waiver', item, rule: positional[0], reason: opt('reason'), by: opt('by'), saw: typeof seen === 'number' ? seen : undefined });
             console.log(`waiver recorded: ${positional[0]} for ${item} by ${opt('by')} — it will show in the attestation and caps the assurance level`);
         },
@@ -2477,7 +2591,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 cost: costReport(usage(), ev, { prices: project.prices ?? {} }),
                 matrix: matrix(observations(ev, { tokensOf: tokensOf() })),
                 beliefs: beliefs(sigs),
-                plan: Object.keys(items).length ? plan(items, ev, { capacity: s.capacity ?? 120, perWeek: s.perWeek ?? 3, start: s.start ?? new Date().toISOString().slice(0, 10), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 }) : null,
+                plan: Object.keys(items).length ? plan(items, ev, { capacity: s.capacity ?? 120, perWeek: s.perWeek ?? 3, start: planStart(s.start), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 }) : null,
                 atlas: atlasPart,
                 // I5: what each step opened — the reads of the item's ledger in the step's time, and the files its handoff lists
                 openedBy: (item) => openedByStep(ev, item, { reads: readLedger(path.join(work, item, 'ledger.jsonl')).filter((r) => r.kind === 'read').map((r) => ({ ...r, file: path.isAbsolute(r.file) ? path.relative(CWD, r.file) : r.file })), listed: (step) => (TEMPLATE_OF[step] && fs.existsSync(path.join(work, item, `${TEMPLATE_OF[step]}.md`)) ? listedFiles(fs.readFileSync(path.join(work, item, `${TEMPLATE_OF[step]}.md`), 'utf-8')) : []) }),
