@@ -27,7 +27,7 @@ test('NEEDS-USER without a question is refused, and the step keeps running; with
     f('flow', 'start', 'open');
     const bare = f('flow', 'end', 'open', '--status', 'NEEDS-USER');
     assert.notEqual(bare.status, 0);
-    assert.match(bare.stderr, /NEEDS-USER needs the question for the person: "## Question" in \.work\/A\/order\.md written in this run, or --question/);
+    assert.match(bare.stderr, /NEEDS-USER needs the question for the person: "## Question" in \.work[\\/]A[\\/]order\.md written in this run, or --question/);
     assert.equal(ends().length, 0);
     assert.equal(f('flow', 'end', 'open', '--status', 'NEEDS-USER', '--question', 'which phone?').status, 0);
     assert.match(f('flow', 'next').stdout, /ASK THE USER \(A \/ open\): which phone\?/);
