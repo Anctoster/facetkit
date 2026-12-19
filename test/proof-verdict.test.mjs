@@ -1,4 +1,4 @@
-// The judging step's verdict is its own proof's first line, recorded when the step ends (field report, December, point 10).
+// The judging step's verdict is its own proof's Verdict section, recorded when the step ends (field report, December, point 10).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,12 +25,12 @@ function toProof() {
     return { root, f, verdicts };
 }
 
-test('PASS on the proof\'s first line is recorded when the step ends, once — the coordinator copies nothing', () => {
+test('PASS in the proof\'s Verdict section is recorded when the step ends, once — the coordinator copies nothing', () => {
     const { root, f, verdicts } = toProof();
     write(root, '.work/A/proof.md', proof('PASS', { scores: '| slice-builder | 9 | — |' }));
     const end = f('flow', 'end', 'proof', '--status', 'DONE', '--tokens', '100');
     assert.equal(end.status, 0, end.stderr);
-    assert.match(end.stdout, /verdict from \.work\/A\/proof\.md:/);
+    assert.match(end.stdout, /verdict from \.work[\\/]A[\\/]proof\.md:/);
     assert.deepEqual(verdicts().map((v) => [v.verdict, v.fromProof, v.scores['slice-builder']]), [['PASS', true, 9]]);
     assert.match(f('flow', 'verdict', 'PASS').stdout, /PASS is already recorded from the proof of proof/);
     assert.equal(verdicts().length, 1);
@@ -51,7 +51,7 @@ test('REWORK with its fixes is recorded from the proof; NEEDS-USER is not a DONE
     const none = toProof();
     const n = none.f('flow', 'end', 'proof', '--status', 'DONE', '--tokens', '100');
     assert.equal(n.status, 0);
-    assert.match(n.stdout, /note: \.work\/A\/proof\.md does not exist — nothing to record/);
+    assert.match(n.stdout, /note: \.work[\\/]A[\\/]proof\.md does not exist — nothing to record/);
     assert.equal(none.verdicts().length, 0);
 
     // the template's own placeholder is no verdict
