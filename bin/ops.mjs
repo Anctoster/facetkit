@@ -246,6 +246,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     };
     // the latest evidence per name for an item, and the configured command of each check
     const latestEvidence = (item) => Object.fromEntries(ofItem(events(), item).filter((e) => e.kind === 'evidence').map((e) => [e.name, e]));
+    /**
+     * The first session of a forecast: the configured schedule.start only while it is still ahead — a start that has passed
+     * put every session and every "likely" date in the past (field report, December: "v0.9 likely" on a November date).
+     * An explicit --start is taken as given.
+     */
+    const planStart = (configured) => {
+        const today = new Date().toISOString().slice(0, 10);
+        return configured && /^\d{4}-\d{2}-\d{2}$/.test(configured) && configured > today ? configured : today;
+    };
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
@@ -1250,7 +1259,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const items = routing();
             if (!Object.keys(items).length) fail('plan: no items — set "facetkit": { "routing": "<file with { items: { ID: { deps, tier, version } } }>" }');
             const s = project.schedule ?? {};
-            const p = plan(items, events(), { capacity: Number(opt('capacity', s.capacity ?? 120)), perWeek: Number(opt('per-week', s.perWeek ?? 3)), start: opt('start', s.start ?? new Date().toISOString().slice(0, 10)), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 });
+            const p = plan(items, events(), { capacity: Number(opt('capacity', s.capacity ?? 120)), perWeek: Number(opt('per-week', s.perWeek ?? 3)), start: opt('start') ?? planStart(s.start), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 });
             if (positional[0] === 'next') return void console.log(sessionPlan(p, items).join('\n') || 'nothing left to schedule');
             const text = renderPlan(p, items);
             if (opt('write')) fs.writeFileSync(path.resolve(CWD, opt('write')), text);
@@ -2474,7 +2483,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 cost: costReport(usage(), ev, { prices: project.prices ?? {} }),
                 matrix: matrix(observations(ev, { tokensOf: tokensOf() })),
                 beliefs: beliefs(sigs),
-                plan: Object.keys(items).length ? plan(items, ev, { capacity: s.capacity ?? 120, perWeek: s.perWeek ?? 3, start: s.start ?? new Date().toISOString().slice(0, 10), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 }) : null,
+                plan: Object.keys(items).length ? plan(items, ev, { capacity: s.capacity ?? 120, perWeek: s.perWeek ?? 3, start: planStart(s.start), milestones: s.milestones ?? {}, prior: s.prior, seed: s.seed ?? 7 }) : null,
                 atlas: atlasPart,
                 // I5: what each step opened — the reads of the item's ledger in the step's time, and the files its handoff lists
                 openedBy: (item) => openedByStep(ev, item, { reads: readLedger(path.join(work, item, 'ledger.jsonl')).filter((r) => r.kind === 'read').map((r) => ({ ...r, file: path.isAbsolute(r.file) ? path.relative(CWD, r.file) : r.file })), listed: (step) => (TEMPLATE_OF[step] && fs.existsSync(path.join(work, item, `${TEMPLATE_OF[step]}.md`)) ? listedFiles(fs.readFileSync(path.join(work, item, `${TEMPLATE_OF[step]}.md`), 'utf-8')) : []) }),
