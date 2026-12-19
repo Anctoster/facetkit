@@ -301,7 +301,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const by = opt('by');
         if (!by || !flag('force')) return;
         const mine = ofItem(events(), item);
-        const count = mine.filter((e) => (e.kind === 'step.start' || e.kind === 'verdict') && e.forced).length;
+        // as no-forced-steps counts them: forced starts and verdicts, and forced ends that passed over a refusal
+        const count = mine.filter((e) => ((e.kind === 'step.start' || e.kind === 'verdict') && e.forced) || (e.kind === 'step.end' && e.forced && e.overrode?.length)).length;
         const last = mine.filter((e) => e.kind === 'waiver' && e.rule === 'no-forced-steps').at(-1);
         const coveredBefore = count - 1 === 0 || (last && (typeof last.saw !== 'number' || last.saw >= count - 1));
         if (!coveredBefore) return void console.log(`${count - 1} earlier forced step(s) of ${item} are not waived: this one is not recorded as ${by}'s waiver either — decide on all of them: facet waive no-forced-steps --item ${item} --by ${by} --reason "…"`);
@@ -981,6 +982,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
             // and at its end: what changes after it is not this step's
             say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
+            if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
         },
         async verdict() {
