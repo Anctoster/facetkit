@@ -27,7 +27,7 @@ test('territories: a territories file (agent → paths) is read as territories, 
     assert.deepEqual(allowedAgents('tools/x.py', t), ['slice-builder']);
 });
 
-test('govern: a step ended DONE with --force is no failed rule, but assure and trust always show it', async () => {
+test('govern: a step ended DONE with --force over a refusal is a forced step; one that passed over nothing is not; both are shown', async () => {
     const { evaluate, renderEvaluation, trust, renderTrust } = await import('../lib/govern.mjs');
     const { story } = await import('./helpers.mjs');
     const s = story();
@@ -35,10 +35,15 @@ test('govern: a step ended DONE with --force is no failed rule, but assure and t
     s.say({ kind: 'step.start', item: 'A', step: 'build', agent: 'builder' });
     s.say({ kind: 'step.end', item: 'A', step: 'build', agent: 'builder', status: 'DONE', forced: true, reason: 'checks disagree on files of other agents' });
     const e = evaluate(s.events, 'A');
-    assert.equal(e.results.find((r) => r.id === 'no-forced-steps').pass, true);
+    assert.equal(e.results.find((r) => r.id === 'no-forced-steps').pass, true, 'nothing was passed over');
     assert.match(renderEvaluation(e), /1 step\(s\) ended DONE with --force .*build \(checks disagree on files of other agents\)/);
     assert.equal(trust(s.events).forcedEnds, 1);
     assert.match(renderTrust(trust(s.events)), /steps ended with --force: 1/);
+    // the same end over a refusal it recorded (field report, December: six forced ends, 0 forced steps)
+    s.say({ kind: 'step.start', item: 'A', step: 'build', agent: 'builder' });
+    s.say({ kind: 'step.end', item: 'A', step: 'build', agent: 'builder', status: 'DONE', forced: true, reason: 'territory', overrode: ['territory src/x.mjs is nobody\'s'] });
+    const after = evaluate(s.events, 'A').results.find((r) => r.id === 'no-forced-steps');
+    assert.deepEqual([after.pass, after.got], [false, 1]);
 });
 
 test('handoff: files of a new untracked folder are reported one by one, so a handoff can list them', () => {
