@@ -1096,6 +1096,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const item = theItem(false);
             if (!item) return void console.log(`no open item${me ? ` held by ${me}` : ''} · ${openItems(events()).length} open in all · ${closedItems(events()).length} closed`);
             const state = itemState(events(), item);
+            // an id that was never opened is said as such, not a TypeError (field report, December)
+            if (!state) fail(`${item} is not opened: facet flow open ${item}${openItems(events()).length ? ` (open: ${openItems(events()).join(', ')})` : ''}`, 2);
             const ad = adaptationsOf(events(), item);
             const watched = watchOf(item);
             const flags = watchLines(watched);
