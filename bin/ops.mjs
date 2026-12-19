@@ -36,7 +36,7 @@ import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDec
 import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
 import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
-import { blocking, changedSinceStart, checkHandoff, coveredBy, dirtyAtStart, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
+import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
 import { checkOwners, outsideTerritory, renderOwners, resolveOwners } from '../lib/ownership.mjs';
@@ -54,6 +54,7 @@ import { scan } from '../lib/secscan.mjs';
 import { coverage, diagnose, exposures, liveWithholdable, MODES, renderCoverage, renderDiagnosis, withheldForItem } from '../lib/skillint.mjs';
 import { compose, loadoutPicks, renderLoadout, resolvePicks } from '../lib/facets.mjs';
 import { checkGates, pilotMetrics, renderGates } from '../lib/pilot.mjs';
+import { markNow, stepFiles } from '../lib/segments.mjs';
 import { agentSurface } from '../lib/surface.mjs';
 import { kindOf, readSarif, requiredScanRules, scanExceptions } from '../lib/sarif.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
@@ -299,8 +300,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
      */
     const territoriesNow = () => (!project.owners && project.territories ? readTerritories(readJson(path.resolve(CWD, project.territories), {})) : null);
     const ownersManifest = () => project.owners ?? (project.territories ? null : readJson(path.resolve(CWD, 'owners.json'), null));
-    /** The files a step of the item changed itself: since its first snapshot when one was taken, else the uncommitted files not as they were at its first start; null outside git. */
+    /**
+     * The files a step of the item changed itself. By the marks of the journal when every run of the step started with
+     * one (lib/segments.mjs: what changed while it was the step running — not before it, not in an assist or an owner
+     * action, not by a commit); for a journal from before marks, since its first snapshot when one was taken, else the
+     * uncommitted files not as they were at its first start.
+     */
     const ownSince = (item, stepId, mine = ofItem(events(), item)) => {
+        const seg = stepFiles(CWD, events(), item, stepId);
+        if (seg.complete) return { base: null, files: seg.files, marked: true, segments: true };
         const base = firstSnapshotRef(CWD, { item, step: stepId }) ?? snapshotRef(CWD, { item, step: stepId });
         if (base) return { base, files: changedSince(CWD, base) };
         const first = mine.find((e) => e.kind === 'step.start' && e.step === stepId);
@@ -793,11 +801,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (n.step !== stepId && !flag('force')) fail(`flow start: the next step of ${item} is "${n.step ?? n.action}", not "${stepId}". Steps are not skipped; --force records an exception.`);
             const { model } = n.step === stepId && n.model ? n : pickModel(step, state);
             const rules = rulesFor(step, item);
-            // what was already uncommitted at the step's first start is not its own change (H2, H4, the handoff's "Files changed")
-            const watched = ['red', 'spec', 'probe', 'build', 'ops'].includes(stepId) && !ofItem(events(), item).some((e) => e.kind === 'step.start' && e.step === stepId) && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status === 0;
-            const dirty = watched ? dirtyAtStart(CWD) : undefined;
             checkForceBy();
-            say({ kind: 'step.start', item, step: stepId, agent: step.agent, dirty: dirty && Object.keys(dirty).length <= 5000 ? dirty : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined, left: rules.left, example: rules.example });
+            // the state of the tree at every start — every step, every attempt, an assist too: what changes from here on,
+            // while this step runs, is its own (H2, H4, territory, the handoff's "Files changed"); what was there before is not
+            say({ kind: 'step.start', item, step: stepId, agent: step.agent, mark: markNow(CWD, events()) ?? undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined, left: rules.left, example: rules.example });
             if (n.step !== stepId) forcedByPerson(item, `${stepId} started out of turn`);
             if (rules.file) console.log(`rules for this step (give the agent this file instead of its usual one): ${path.relative(CWD, rules.file)}`);
             if (rules.model) console.log(`model for this step, set by an experiment: ${rules.model} — call the agent on it`);
@@ -902,7 +909,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 }
             }
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            // and at its end: what changes after it is not this step's
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             console.log(`${item} / ${stepId} → ${status}\n\n${describe(upcoming(item))}`);
         },
         async verdict() {
@@ -997,7 +1005,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!a) fail(`flow did: no action "${id}" of the person in ${item} (${state?.owner.map((x) => x.id).join(', ') || 'none declared'})`);
             const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
             if (!opt('by') || agents.has(opt('by'))) fail('flow did: --by names the person who did it — not an agent');
-            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: opt('note') });
+            // what the person changed for it is theirs, not the step's that ran before (field report, December)
+            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: opt('note'), mark: markNow(CWD, events()) ?? undefined });
             console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
         },
         answer() {
