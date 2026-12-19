@@ -17,6 +17,10 @@ test('drive: the status word, the proof and the usage are read, not guessed', ()
     const p = proofOf('REWORK\n\n## Fixes\n1. slice-builder:false-green — the test asserts nothing\n2. `red-first-specifier:spec-gap` — …\nslice-builder: 6/10\n');
     assert.deepEqual(p, { verdict: 'REWORK', fixes: ['slice-builder:false-green', 'red-first-specifier:spec-gap'], scores: ['slice-builder=6'] });
     assert.equal(proofOf('# PASS\nall good').verdict, 'PASS');
+    // the template: the verdict in its own section, scores in a table; its placeholder is no verdict
+    const t = proofOf('# A — proof\n\n## Verdict\nREWORK\n\n## Scores\n| Agent | Score 0–10 | Why |\n|---|---|---|\n| slice-builder | 6 | a test asserts nothing |\n\n## Fixes\n1. slice-builder:false-green — x — npm test\n');
+    assert.deepEqual([t.verdict, t.fixes, t.scores], ['REWORK', ['slice-builder:false-green'], ['slice-builder=6']]);
+    assert.equal(proofOf('# A — proof\n\n## Verdict\nPASS | REWORK | NEEDS-USER\n').verdict, null);
     assert.deepEqual(callResult(JSON.stringify({ result: 'ok\nDONE', usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100 } })), { text: 'ok\nDONE', tokens: 115, error: null });
     assert.equal(callResult('plain text').tokens, null);
     const prompt = promptFor({ definition: '---\nname: x\n---\n# Builder\nBuild it.', item: 'A', step: 'build', mode: 'BUILD', rules: 'Do: one slice.' });
