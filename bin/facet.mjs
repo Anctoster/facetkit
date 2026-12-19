@@ -63,7 +63,7 @@ import { renderTrace, trace } from '../lib/trace.mjs';
 import { opsCommands } from './ops.mjs';
 import { setupCommands } from './setup.mjs';
 import { EXIT_CAP, excerpt, ledgerStatus, readLedger, run } from '../lib/thrift.mjs';
-import { safeEnv } from '../lib/shell.mjs';
+import { safeEnv, withItem } from '../lib/shell.mjs';
 import { docProblems, docWarnings, ratingFindings, ratingSources } from '../lib/docaudit.mjs';
 import { ciVerify } from '../lib/ci-verify.mjs';
 import { resolveItemId } from '../lib/github-context.mjs';
@@ -156,7 +156,15 @@ const commands = {
     },
     async run() {
         if (!rest.length) fail('run: facet run [--item ID] -- <command>');
-        const result = await run(rest, { cwd: CWD, env: safeEnv({ allow: project.govern?.env ?? [] }), timeoutSec: Number(opt('timeout', 300)), ledger: ledgerFile, logDir: path.join(itemDir, 'logs'), caps: caps(), maxRepeat: Number(opt('max-repeat', 3)) });
+        // the command of a registered check keeps that check's time limit (field report, December: a 40-minute check cut
+        // at the default 300 s) unless --timeout says otherwise
+        const same = (a, b) => String(a).trim().replace(/\s+/g, ' ') === String(b).trim().replace(/\s+/g, ' ');
+        const registered = Object.entries(project.govern?.checks ?? {}).map(([name, c]) => ({ name, run: typeof c === 'object' ? c.run : c, timeout: typeof c === 'object' ? Number(c.timeout) || null : null })).find((c) => c.run && (same(c.run, rest.join(' ')) || (item && same(withItem(c.run, item), rest.join(' ')))));
+        // as facet check gives it: its own limit, else 600 s
+        const limit = Number(opt('timeout', registered ? registered.timeout ?? 600 : 300));
+        if (registered && !opt('timeout')) console.log(`run: this is the registered check "${registered.name}" — its time limit, ${limit} s${registered.timeout ? '' : ' (it sets none: the default of facet check)'}; recorded as evidence only through facet check ${registered.name}`);
+        else if (registered?.timeout && limit < registered.timeout) console.log(`run: --timeout ${limit} s is shorter than the ${registered.timeout} s the check "${registered.name}" is given`);
+        const result = await run(rest, { cwd: CWD, env: safeEnv({ allow: project.govern?.env ?? [] }), timeoutSec: limit, ledger: ledgerFile, logDir: path.join(itemDir, 'logs'), caps: caps(), maxRepeat: Number(opt('max-repeat', 3)) });
         console.log(result.text);
         if (opt('evidence')) evidence(opt('evidence'), result.exit === 0, `exit ${result.exit}`);
         process.exit(result.exit);
