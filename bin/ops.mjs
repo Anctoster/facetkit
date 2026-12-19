@@ -334,6 +334,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const changed = mineOnly(files);
         return { base, changed, checks: checkFileChanges(changed, govern.checkFiles ?? CHECK_FILES) };
     };
+    /** The check files a person approved for this step (check-files:<step>) whose content is still the approved one. */
+    const seenChecks = (mine, stepId, agent) => {
+        const covers = mine.filter((e) => e.kind === 'approval' && e.what === `check-files:${stepId}` && e.by && e.by !== agent && e.covers).map((e) => e.covers);
+        if (!covers.length) return new Set();
+        const now = contentHashes(CWD, [...new Set(covers.flatMap((c) => Object.keys(c)))]);
+        return new Set(covers.flatMap((c) => Object.keys(c).filter((f) => now[f] === c[f])));
+    };
     const gatesFor = (item, stepId, step) => {
         const ev = events();
         const mine = ofItem(ev, item);
@@ -368,16 +375,21 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (govern.territory === 'enforce' && (manifest || terr) && step.agent && ['design', 'red', 'spec', 'probe', 'build', 'ops'].includes(stepId)) {
             const own = ownSince(item, stepId, mine).files.filter(notKit);
             const approvals = mine.filter((e) => e.kind === 'approval' && e.by && e.by !== step.agent).map((e) => e.what);
+            // a person who approved this step's change of the checks saw each of those files as it is now: that one approval
+            // also lets the agent change them — one decision for one move, not an H2 round and then a territory round
+            // (field report, December). Only a file whose content is still the approved one; never a forbidden path
+            const seen = seenChecks(mine, stepId, step.agent);
+            const checkFile = (f) => checkFileChanges([f], govern.checkFiles ?? CHECK_FILES).length > 0;
             // the approval a hint offers is the file itself, not its folder: the narrowest permission that does the job
-            const approve = (file) => `a person allows this file: facet approve territory:${step.agent}:${file} --item ${item} --by <name>`;
+            const approve = (file) => `a person allows this file: facet approve territory:${step.agent}:${file} --item ${item} --by <name>${['build', 'ops'].includes(stepId) && checkFile(file) ? ` — or, as a change of the checks, facet approve check-files:${stepId} --item ${item} --by <name> (covers H2 and this territory)` : ''}`;
             if (terr) {
                 // territories: any agent whose own patterns match may change the file; a forbidden path is refused whatever they say
-                const rs = refusals(own, terr, { agent: step.agent, approvals, forbidden: govern.forbidden ?? DEFAULT_FORBIDDEN, exists: (f) => fs.existsSync(path.join(CWD, f)) });
+                const rs = refusals(own, terr, { agent: step.agent, approvals, forbidden: govern.forbidden ?? DEFAULT_FORBIDDEN, exists: (f) => fs.existsSync(path.join(CWD, f)) }).filter((r) => r.why === 'forbidden' || !seen.has(r.file));
                 for (const r of rs.slice(0, 8)) {
                     if (r.why === 'forbidden') out.push({ kind: 'forbidden', what: `${r.file} is a forbidden path (${r.pattern})`, fix: 'undo it — neither a territory nor an approval lifts a forbidden path; only a person can, with --force --by <name>, and it is recorded' });
                     else out.push({ kind: 'territory', what: r.why === 'other' ? `${r.file} may be changed by ${r.agents.join(', ')}, not by ${step.agent}` : `${r.file} is in no agent's territory`, fix: r.why === 'other' ? `hand it to ${r.agents.join(' or ')} and undo it, or ${approve(r.file)}` : `add it to ${step.agent}'s paths in ${project.territories}, or ${approve(r.file)}` });
                 }
-            } else for (const o of outsideTerritory(own, manifest, { agent: step.agent, approvals }).slice(0, 8)) {
+            } else for (const o of outsideTerritory(own, manifest, { agent: step.agent, approvals }).filter((o) => !seen.has(o.file)).slice(0, 8)) {
                 out.push({ kind: 'territory', what: `${o.file} is ${o.owner ? `${o.owner}'s` : o.conflict ? `claimed by ${o.conflict.join(' and ')}` : 'nobody\'s'}, not ${step.agent}'s`, fix: `hand it to ${o.owner ?? 'its owner'} and undo it, or ${approve(o.file)}` });
             }
         }
@@ -391,7 +403,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // an approval covers the content the person saw, across restarts of the step; a new change needs a new one.
             // An approval recorded before content hashes (no `covers`) counts as before: only after the step's last start
             const lifted = mine.some((e, i) => byPerson(e) && (e.covers ? approvalCovers(e.covers, hashes) : i > since));
-            if (checks.length && !lifted) out.push({ kind: 'H2', what: `${stepId} changed the checks it is judged by: ${checks.slice(0, 5).join(', ')}`, fix: `undo those changes, or a person approves them as they are now: facet approve check-files:${stepId} --by <name> --note "<why>"` });
+            if (checks.length && !lifted) out.push({ kind: 'H2', what: `${stepId} changed the checks it is judged by: ${checks.slice(0, 5).join(', ')}`, fix: `undo those changes, or a person approves them as they are now: facet approve check-files:${stepId} --by <name> --note "<why>"${govern.territory === 'enforce' ? ` (the same approval lets ${step.agent} change these files under the territories)` : ''}` });
             const holes = placeholderLines(addedLines(CWD, changed.filter((f) => !checks.includes(f)), base ?? 'HEAD'), govern.placeholders ?? PLACEHOLDERS);
             for (const h of holes.slice(0, 8)) out.push({ kind: 'H4', what: `${h.file}: "${h.text}"`, fix: 'a placeholder where the work should be — do the work, or end the step BLOCKED and say what is missing' });
         }
@@ -826,16 +838,17 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!step || step.status !== 'running') fail(`flow end: ${item} / ${stepId} is not running`);
             if (!['DONE', 'BLOCKED', 'NEEDS-USER', 'INTERRUPTED'].includes(status)) fail('flow end: --status DONE|BLOCKED|NEEDS-USER|INTERRUPTED');
             checkForceBy();
+            // everything that keeps the step from DONE is said at once (field report 41, and December: refusals came in
+            // layers): the agent fixes it in one round, not one problem per round
+            const refused = [];
             // a step that owns criteria does not finish without an echo that passed after it started (plan 2.9)
             if (status === 'DONE' && !flag('force')) {
                 const mineNow = ofItem(events(), item);
                 const owned = (approvedCriteria(mineNow, item)?.criteria ?? []).filter((c) => c.by === stepId);
                 const since = mineNow.map((e, i) => [e, i]).filter(([e]) => e.kind === 'step.start' && e.step === stepId).at(-1)?.[1] ?? -1;
                 const passed = mineNow.slice(since + 1).some((e) => e.kind === 'echo' && e.step === stepId && e.ok);
-                if (owned.length && !passed) fail(`flow end: ${stepId} owns criteria ${owned.map((c) => c.id).join(', ')} and has no echo that passed — the agent writes echo.json before its first action, then: facet echo check ${stepId} --item ${item}`);
+                if (owned.length && !passed) refused.push(`${stepId} owns criteria ${owned.map((c) => c.id).join(', ')} and has no echo that passed — the agent writes echo.json before its first action, then: facet echo check ${stepId} --item ${item}`);
             }
-            // everything that keeps the step from DONE is said at once (field report 41): the agent fixes it in one round, not one problem per round
-            const refused = [];
             // what a --force passes over is written down with the step's end: which check, which file (one line each)
             const overrode = [];
             // the handoff is checked while its author is still in the room, not an hour later by the inspector
