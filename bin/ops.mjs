@@ -681,6 +681,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             n.interrupted ? 'the previous attempt was interrupted: pass the output of `facet flow resume` to the agent' : null,
             n.phase ? `rules: ${fs.existsSync(path.resolve(CWD, rendered, `${n.agent}.${n.phase}.md`)) ? `${rendered}/${n.agent}.${n.phase}.md` : `facet compose --role ${n.agent} --phase ${n.phase}`}` : null,
             `before: facet flow start ${n.step} ${at}${n.assist ? ` --assist ${n.assist}` : ''}`,
+            // A3 is asked for where the judge is called, not only in its own rules (field report, December: every verdict was
+            // recorded as unmeasured, because nothing on the route asked for the measurement)
+            n.verdict && !n.auto && (govern.measureFirst ?? 'warn') !== 'off' ? `measure first: ${n.agent} runs the checks itself (facet check ${at}), then records it — facet flow measured ${at} — and only then reads the handoffs; a verdict without it is recorded as unmeasured${govern.measureFirst === 'on' ? ', and refused' : ''}` : null,
             `after:  facet flow end ${n.step} ${at} --status DONE|BLOCKED|NEEDS-USER [--tokens N] [--for <agent>] [--question "…"]`,
         ].filter(Boolean).join('\n');
     }

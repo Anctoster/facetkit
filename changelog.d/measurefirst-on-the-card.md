@@ -1,0 +1,3 @@
+### Fixed
+- **The judge is asked to measure first where it is called** (field report, December, point 13: every verdict was recorded as unmeasured, because nothing on the route asked for `flow measured`). The card that calls the judging step now says: run the checks itself, record `facet flow measured --item <id>`, and only then read the handoffs. It also says a verdict without that is recorded as unmeasured, or refused under `govern.measureFirst: "on"`.
+- **`facet drive` never recorded a verdict.** `flow next` did not say which step judges, so the verdict branch of drive never ran. It says it now.
