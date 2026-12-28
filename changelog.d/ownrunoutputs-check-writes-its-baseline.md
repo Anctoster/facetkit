@@ -1,0 +1,3 @@
+### Fixed
+- **`facet owner run` accepts a check that writes its own declared output.** A check that compares with its baseline and updates it as it passes was refused: "the sources changed while it ran". The run is now recorded as one of the state it leaves, with the files it wrote, so a feature needs one long run and not a second one to write the baseline. Only files in the check's `outputs`, only when it passed; any other change during the run is refused as before, and so is a failed run that rewrote its baseline.
+- A check run by the tool after another check had read the sources no longer goes stale by its own declared output.

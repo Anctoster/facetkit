@@ -300,7 +300,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         say({ kind: 'item.yield', item, outcome: 'not-reproduced', by: opt('by'), reason: opt('reason') ?? opt('note'), checks: [...new Set(redSeen(item).misses.map((e) => e.check))] });
         console.log(`${item} set aside by ${opt('by')}: not reproduced. It counts as no closed item and no fix.${left.length ? `\nleft in the tree by red: ${left.join(', ')} — commit it as a guard, or take it out` : ''}\nwith more to go on: facet flow open ${item} --fix --brief <file>`);
     };
-    const recordPersonRun = (item, name, { by, file, exit, note, read }) => {
+    const recordPersonRun = (item, name, { by, file, exit, note, read, wrote, before }) => {
         // the evidence is bound to the content verified, not to whatever a cached read would say
         hashMemo = read.hashes;
         sourceMemo = read.state;
@@ -312,7 +312,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
         fs.mkdirSync(path.dirname(kept), { recursive: true });
         fs.copyFileSync(file, kept);
-        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, state: read.state, kit: kitVersion() ?? undefined, commit: head ?? undefined, uncommitted: dirty ?? undefined, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
+        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, state: read.state, kit: kitVersion() ?? undefined, commit: head ?? undefined, uncommitted: dirty ?? undefined, wrote, before, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
         console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on state ${read.state.slice(0, 12)}${head ? `, commit ${head.slice(0, 10)}${dirty ? ' with uncommitted changes' : ''}` : ''}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
     };
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
@@ -671,6 +671,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             receipt = { cmd: sha256(cmd, 16), exit: r.exit, log: r.log && fs.existsSync(r.log) ? sha256(fs.readFileSync(r.log), 16) : null };
         } else if (ext) ({ ok, value } = await ext.checks[name]({ cwd: CWD, item, events: events() }));
         else fail(`check: unknown check "${name}" (known: ${checkNames().join(', ')})`);
+        // what the check itself wrote (its declared outputs, as it passed) is part of the state its evidence stands for; any other
+        // file keeps the content read before, so a change made meanwhile still makes the evidence stale
+        if (ok && hashMemo && outputsOf(name).length) {
+            const now = stateRead().hashes;
+            for (const f of new Set([...hashMemo.keys(), ...now.keys()])) if (isOutputOf(name, f)) now.has(f) ? hashMemo.set(f, now.get(f)) : hashMemo.delete(f);
+            sourceMemo = undefined;
+        }
         const recorded = as === name ? !!ok : exit !== undefined && exit !== 0 && exit !== 124;
         lastLoad = loadOf; // red: the check failed, and not by running out of time
         say({ kind: 'evidence', item, name: as, ok: recorded, value, receipt, ...(as === name ? bound(item, name) : {}), ...extra });
@@ -1903,11 +1910,18 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             });
             await new Promise((resolve) => log.end(resolve));
             const after = stateRead();
+            let wrote;
             if (after.state !== before.state) {
                 const moved = [...new Set([...before.hashes.keys(), ...after.hashes.keys()])].filter((f) => before.hashes.get(f) !== after.hashes.get(f)).sort();
-                fail(`owner run: the sources changed while ${a.check} ran (${moved.slice(0, 5).join(', ')}${moved.length > 5 ? ` and ${moved.length - 5} more` : ''}) — the log is not of one state, nothing is recorded; the log stays in ${path.relative(CWD, file)}. Run it again with nothing else changing the files`, 1);
+                // a check that writes its own declared output (a baseline) as it passes changes the state itself: the run is of
+                // the state it leaves, and says what it wrote. Only that check's outputs, only when it passed, nothing else moved
+                const foreign = moved.filter((f) => !isOutputOf(a.check, f));
+                if (!foreign.length && exit === 0) wrote = moved;
+                else if (!foreign.length) fail(`owner run: ${a.check} exit ${exit}, and it rewrote its own output (${moved.slice(0, 5).join(', ')}) — a run that failed must leave its baseline as it was, or the failure becomes the new norm; nothing is recorded. Put the file back (git checkout -- <file>, unless it held changes of yours); the log stays in ${path.relative(CWD, file)}`, 1);
+                else fail(`owner run: the sources changed while ${a.check} ran (${foreign.slice(0, 5).join(', ')}${foreign.length > 5 ? ` and ${foreign.length - 5} more` : ''}) — the log is not of one state, nothing is recorded; the log stays in ${path.relative(CWD, file)}. Run it again with nothing else changing the files`, 1);
             }
-            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}`, read: after });
+            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}`, read: after, wrote, before: wrote ? before.state : undefined });
+            if (wrote) console.log(`${a.check} wrote its own output (${wrote.join(', ')}): recorded with this run`);
             if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Send it back: facet flow back build --item ${item} --reason "…"; or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
             // a mark, as flow did records: what the person changed for the action is theirs, not the next step's
             say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0`, mark: markNow(CWD, events()) ?? undefined });

@@ -79,3 +79,40 @@ test('owner run: a failing run is recorded and the action stays open; nothing ru
     assert.match(dirty.stdout, /with uncommitted changes/);
     assert.match(f('owner', 'run', 'caps', '--item', 'A', '--by', 'ann').stderr, /caps names no check to run — do it yourself, then: facet flow did caps --item A --by NAME/);
 });
+
+test('owner run: a check that writes its own declared output as it passes is recorded, and stands; anything else moved is refused', () => {
+    const writes = (extra = '', exit = 0) => `require('fs').writeFileSync('e2e/baseline.json', JSON.stringify({ at: process.hrtime.bigint().toString() })); ${extra} process.exit(${exit})`;
+    const { root, f, journal } = project();
+    write(root, 'e2e/baseline.json', '{}\n');
+    write(root, 'src.txt', 'one');
+    const conf = JSON.parse(fs.readFileSync(path.join(root, 'facet.json'), 'utf-8'));
+    conf.govern.checks = { quick: 'node -e 0', full: { run: 'node full.js', long: true, outputs: ['e2e/baseline.json'] } };
+    write(root, 'facet.json', JSON.stringify(conf));
+    const run = () => f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann');
+    const recorded = () => journal().filter((e) => e.kind === 'evidence' && e.name === 'full');
+
+    write(root, 'full.js', writes('', 3));
+    const failed = run();
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /exit 3, and it rewrote its own output \(e2e\/baseline\.json\) — a run that failed must leave its baseline as it was/);
+    write(root, 'full.js', writes("require('fs').writeFileSync('src.txt', 'two');"));
+    assert.match(run().stderr, /the sources changed while full ran \(src\.txt\)/, 'only the foreign file is named');
+    assert.equal(recorded().length, 0);
+    assert.ok(!journal().some((e) => e.kind === 'owner.done'));
+
+    write(root, 'full.js', writes());
+    const ok = run();
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /full wrote its own output \(e2e\/baseline\.json\): recorded with this run/);
+    const ev = recorded().at(-1);
+    assert.deepEqual(ev.imported.wrote, ['e2e/baseline.json']);
+    assert.notEqual(ev.imported.before, ev.imported.state);
+    assert.ok(!f('check', '--stale', '--item', 'A').stdout.match(/touch: .*full/), 'the run stands on the state it left');
+    assert.match(f('check', 'full', '--item', 'A').stdout, /↺ full: not run again/);
+
+    // the tool's own run of it, after another check already read the state
+    assert.equal(f('check', 'quick', 'full', '--item', 'A', '--rerun').status, 0);
+    assert.doesNotMatch(f('check', '--stale', '--item', 'A').stdout, /touch: .*full/);
+    write(root, 'e2e/baseline.json', '{"by":"hand"}\n');
+    assert.match(f('check', '--stale', '--item', 'A').stdout, /touch: .*full/, 'a later change by hand counts');
+});
