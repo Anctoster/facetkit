@@ -1,0 +1,2 @@
+### Fixed
+- **A fix stays short within its limits.** A fix that changed two code files, or one and a `.feature` scenario, got a specification step back after its build: the measure made for features was applied to it as well. A fix now grows by its own limits only — `fix.maxLines`, `fix.maxFiles`, high risk, a `fix.visual` zone. Security-relevant files still bring their gate, deployment files their agent.

@@ -140,3 +140,35 @@ test('cli: a [user] criterion is asked once, before the checks run, and the appr
     f('flow', 'answer', 'proof');
     assert.match(f('flow', 'judge').stdout, /A: PASS/);
 });
+
+test('cli: a fix of two code files and a scenario stays short; the same change in a feature gets the specification', () => {
+    const { root, f, handoff } = fixProject();
+    write(root, 'src/b.mjs', "import { a } from './a.mjs'; export const b = a;\n");
+    write(root, 'data/baseline.json', '{}');
+    spawnSync('git', ['add', '-A'], { cwd: root });
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'more'], { cwd: root });
+    const change = () => {
+        write(root, 'src/a.mjs', 'export const a = 2;\n');
+        write(root, 'src/b.mjs', "import { a } from './a.mjs'; export const b = a + 0;\n");
+        write(root, 'data/baseline.json', '{"A":"failed"}');
+        write(root, 'e2e/a.feature', '@A\nScenario: a\n');
+    };
+    f('flow', 'open', 'A', '--fix', '--brief', 'brief.md');
+    f('flow', 'start', 'red');
+    f('red', 'unit');
+    f('flow', 'end', 'red', '--status', 'DONE', '--force');
+    f('flow', 'start', 'build');
+    change();
+    write(root, '.work/A/build.md', handoff);
+    f('flow', 'end', 'build', '--status', 'DONE', '--force');
+    const adapts = (item) => readJournal(path.join(root, '.facet', 'journal')).filter((e) => e.kind === 'route.adapt' && e.item === item).map((e) => e.step);
+    assert.deepEqual(adapts('A'), []);
+    assert.match(f('flow', 'next').stdout, /JUDGE \(A \/ proof\)/);
+    f('flow', 'yield', '--item', 'A');
+    spawnSync('git', ['checkout', '-q', '--', '.'], { cwd: root });
+
+    f('flow', 'open', 'B', '--route', '', '--force');
+    change();
+    f('flow', 'next', '--item', 'B');
+    assert.ok(adapts('B').includes('spec'), 'a feature is measured as before');
+});
