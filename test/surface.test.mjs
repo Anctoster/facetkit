@@ -13,15 +13,15 @@ const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin',
 test('a use is the day and the command; a subcommand only for commands that have them, never an argument', () => {
     assert.deepEqual(useLine('flow', 'open', { day: '2026-12-05' }), { day: '2026-12-05', cmd: 'flow open' });
     assert.deepEqual(useLine('approve', 'check-files:build', { day: '2026-12-05' }), { day: '2026-12-05', cmd: 'approve' });
-    assert.deepEqual(useLine('flow', 'P03i', { day: 'd' }).cmd, 'flow', 'an item id is not a subcommand');
+    assert.deepEqual(useLine('flow', 'A7', { day: 'd' }).cmd, 'flow', 'an item id is not a subcommand');
     assert.deepEqual(useLine('check', 'accept', { day: 'd' }).cmd, 'check');
 });
 
 test('the count lives in the user\'s data folder, one file per project, named by a hash — never by the project', () => {
-    const linux = usageFile('/work/VIS_Marina', { env: {}, platform: 'linux', home: '/home/ann' });
+    const linux = usageFile('/work/Client_Site', { env: {}, platform: 'linux', home: '/home/ann' });
     assert.equal(path.dirname(linux), path.join('/home/ann', '.local', 'share', 'facetkit', 'usage'));
     assert.match(path.basename(linux), /^[0-9a-f]{16}\.jsonl$/);
-    assert.doesNotMatch(linux, /VIS/);
+    assert.doesNotMatch(linux, /Client/);
     assert.equal(path.dirname(usageFile('/x', { env: { LOCALAPPDATA: 'C:\\Users\\ann\\AppData\\Local' }, platform: 'win32', home: 'C:\\Users\\ann' })), path.join('C:\\Users\\ann\\AppData\\Local', 'facetkit', 'usage'));
     assert.equal(path.dirname(usageFile('/x', { env: { FACETKIT_DATA: '/d' } })), path.join('/d', 'usage'));
     assert.notEqual(usageFile('/a', { env: {} }), usageFile('/b', { env: {} }));

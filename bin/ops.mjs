@@ -35,7 +35,7 @@ import { history as gitHistory } from '../lib/atlas.mjs';
 import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDecision } from '../lib/decisions.mjs';
 import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
-import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
+import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, globRe, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
 import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
@@ -480,10 +480,43 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const graphNow = () => (graphMemo ??= buildGraph(CWD, sourceDirs()));
     // trust decay: what each check stands for. A check declares "covers"; one that does not covers everything.
     const coversOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].covers : null) ?? govern.covers?.[name] ?? ['**'];
-    const scopesFor = (names) => (govern.source === 'off' ? null : scopesNow(hashesNow(), Object.fromEntries(names.map((n) => [n, coversOf(n)])), graphNow()));
+    const scopesFor = (names, item = null) => {
+        if (govern.source === 'off') return null;
+        const sc = scopesNow(hashesNow(), Object.fromEntries(names.map((n) => [n, coversOf(n)])), graphNow());
+        if (!item) return sc;
+        // a check's own outputs, rewritten by the green step after it passed, keep it fresh (0.9.x, п. 2б): those files are
+        // counted as they were when the check passed — only for that check, only while they hold what green wrote
+        for (const name of names) {
+            const ex = outputsExempt(item, name);
+            if (!ex.size || !sc[name]) continue;
+            const list = sc[name].list.filter((f) => !(ex.has(f) && ex.get(f) === undefined));
+            sc[name] = { ...sc[name], digest: sha256(list.map((f) => `${f}:${ex.has(f) ? ex.get(f) : (hashesNow().get(f) ?? 'absent')}`).join('\n'), 32), exempt: [...ex.keys()] };
+        }
+        return sc;
+    };
+    /** The files a check declares as its own outputs ("outputs" of the check in govern.checks), e.g. a baseline it writes. */
+    const outputsOf = (name) => (typeof govern.checks?.[name] === 'object' && Array.isArray(govern.checks[name].outputs) ? govern.checks[name].outputs.filter((g) => typeof g === 'string') : []);
+    const isOutputOf = (name, f) => outputsOf(name).map(globRe).some((re) => re.test(f));
+    /**
+     * Output files of a check that changed after its last passing evidence only as the green step wrote them: file → its
+     * hash in that evidence (undefined: it did not exist then). Each needs a record of green, at its end, of the exact hash
+     * it produced for this evidence; a later change — by hand, by another step — no longer matches it, and counts.
+     */
+    const outputsExempt = (item, name) => {
+        const out = new Map();
+        if (!outputsOf(name).length) return out;
+        const mine = ofItem(events(), item);
+        const last = mine.map((e, i) => [e, i]).filter(([e]) => e.kind === 'evidence' && e.name === name).at(-1);
+        if (!last || !last[0].ok || !last[0].outputs) return out;
+        const [ev, at] = last;
+        const produced = new Map();
+        for (const e of mine.slice(at + 1)) if (e.kind === 'step.end' && Array.isArray(e.produced)) for (const p of e.produced) if (p.check === name && p.evidence === ev.at) produced.set(p.file, p.hash);
+        for (const [f, h] of produced) if ((hashesNow().get(f) ?? 'absent') === h && isOutputOf(name, f)) out.set(f, ev.outputs[f]);
+        return out;
+    };
     const evidenceNames = (item) => [...new Set([...checkNames(), ...events().filter((e) => e.kind === 'evidence' && e.item === item).map((e) => e.name)])];
     const digestsFor = (item) => {
-        const sc = scopesFor(evidenceNames(item));
+        const sc = scopesFor(evidenceNames(item), item);
         return sc ? Object.fromEntries(Object.entries(sc).map(([k, v]) => [k, v.digest])) : null;
     };
     const kitVersion = () => (KIT ? readJson(path.join(KIT, 'package.json'), {}).version ?? null : null);
@@ -515,7 +548,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             fs.writeFileSync(file, JSON.stringify(Object.fromEntries(hashesNow())));
         }
         const sc = scopesFor([name])[name];
-        return { state: src, env: envNow().digest, isolation: envNow().isolation, run: process.env.FACET_RUN ?? undefined, scope: { digest: sc.digest, files: sc.files } };
+        // the hashes of the check's own outputs as it leaves them: what a later rewrite by green is compared with
+        const outs = outputsOf(name).length ? Object.fromEntries([...hashesNow()].filter(([f]) => isOutputOf(name, f))) : null;
+        return { state: src, env: envNow().digest, isolation: envNow().isolation, run: process.env.FACET_RUN ?? undefined, scope: { digest: sc.digest, files: sc.files }, outputs: outs ?? undefined };
     };
     const judged = (item) => {
         const cal = calibration(events());
@@ -1029,8 +1064,23 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 }
             }
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
+            // green rewriting a passing check's own outputs (a baseline) records the exact content it produced, for that
+            // evidence: the check stays fresh while the file holds it (0.9.x, п. 2б). Only what changed while green ran
+            let produced;
+            if (status === 'DONE' && (step.phase === 'green' || stepId === 'green')) {
+                const mineNow = ofItem(events(), item);
+                const changedByGreen = new Set(ownSince(item, stepId, mineNow).files);
+                produced = checkNames().flatMap((name) => {
+                    const ev = mineNow.filter((e) => e.kind === 'evidence' && e.name === name).at(-1);
+                    if (!ev?.ok || !ev.outputs) return [];
+                    const files = [...new Set([...Object.keys(ev.outputs), ...[...hashesNow().keys()].filter((f) => isOutputOf(name, f))])];
+                    return files.filter((f) => changedByGreen.has(f) && (hashesNow().get(f) ?? 'absent') !== (ev.outputs[f] ?? 'absent')).map((f) => ({ check: name, file: f, hash: hashesNow().get(f) ?? 'absent', evidence: ev.at }));
+                });
+                if (produced.length) console.log(`green rewrote the outputs of ${[...new Set(produced.map((p) => p.check))].join(', ')} (${produced.map((p) => p.file).join(', ')}): recorded; the checks stay fresh while these files hold what green wrote`);
+                else produced = undefined;
+            }
             // and at its end: what changes after it is not this step's
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, produced, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
             if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             // and recorded through the same command a person uses, so its rules apply (A3, blockers, the judge's independence)
@@ -1501,7 +1551,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             let wanted = positional.length ? positional : checkNames();
             if (flag('stale')) {
                 // only what the changes since the last run actually touch
-                const d = decay(events(), item, { hashes: hashesNow(), scopes: scopesFor(evidenceNames(item)), snapshotOf: (src) => readJson(snapshotFile(item, src), null) });
+                const d = decay(events(), item, { hashes: hashesNow(), scopes: scopesFor(evidenceNames(item), item), snapshotOf: (src) => readJson(snapshotFile(item, src), null) });
                 const have = new Set(d.rows.filter((r) => r.state === 'fresh' && r.ok).map((r) => r.name));
                 wanted = checkNames().filter((n) => !have.has(n));
                 if (!wanted.length) return void console.log('check: every check still stands for these sources — nothing to run');
@@ -1780,7 +1830,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (packFile && !SAFE_ITEM.test(String(packed?.item ?? ''))) fail(`proof: ${opt('pack')} is not a proof pack (no usable item id)`);
             const item = packed?.item ?? opt('item') ?? positional[1] ?? openItems(events(), me)[0] ?? closedItems(events()).at(-1);
             if (!item) fail('proof: no item (facet proof create|verify|status --item ID)');
-            const options = { policy: policy(), checks: checkNames(), project: projectFacts(), ignore: sourceIgnore(), include: inputs(), scopes: scopesFor(evidenceNames(item)), trust: trustNow(), requireSignature: !!govern.requireSignature, benchmark: kitBenchmark() };
+            const options = { policy: policy(), checks: checkNames(), project: projectFacts(), ignore: sourceIgnore(), include: inputs(), scopes: scopesFor(evidenceNames(item), item), trust: trustNow(), requireSignature: !!govern.requireSignature, benchmark: kitBenchmark() };
             const file = packFile ?? proofPath(work, item);
             if (sub === 'decay') {
                 const d = decay(events(), item, { hashes: hashesNow(), scopes: options.scopes ?? {}, snapshotOf: (src) => readJson(snapshotFile(item, src), null) });
