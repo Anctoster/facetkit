@@ -257,32 +257,45 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         return configured && /^\d{4}-\d{2}-\d{2}$/.test(configured) && configured > today ? configured : today;
     };
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
-    /** A run a person makes outside the agents' budget is recorded only for a registered check, by a person, of this commit with a clean tree (field report 44). */
-    const personRunAllowed = (name, by, commit) => {
+    /**
+     * A run a person makes outside the agents' budget is recorded only for a registered check, by a person (field report 44),
+     * and only of the content it was run on (0.9.x, п. 2): the state of the sources, not a commit — the commit step comes
+     * after the proof, so a person's full run is made on an uncommitted tree.
+     */
+    const personRunAllowed = (name, by) => {
         if (!checkNames().includes(name)) fail(`evidence import: "${name}" is not a registered check (known: ${checkNames().join(', ')})`);
         const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
         if (!by || agents.has(by)) fail('evidence import: --by names the person who ran it — not an agent of the route');
-        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
-        const at = commit ?? head;
-        if (!head || !at || !head.startsWith(at) && !at.startsWith(head.slice(0, at.length))) fail(`evidence import: the run was made on ${at}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
-        const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter(notKit);
-        if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
-        return head;
+        if (govern.source === 'off') fail('evidence import: govern.source is "off" — without a state of the sources a person\'s run cannot be tied to what it ran on');
+    };
+    /**
+     * The state of the sources read now from disk, every file hashed again — no cache, no memo — so a change during a long
+     * run cannot hide behind an unchanged size and time. What it stands for: every file facet tracks for evidence (not the
+     * journal, not the kit's folders, not what git ignores), and the declaration of the project.
+     */
+    const stateRead = () => {
+        const hashes = fileHashes(CWD, { ignore: sourceIgnore(), include: govern.inputs ?? [] });
+        return { hashes, state: sourceState(CWD, { ignore: sourceIgnore(), hashes }).state };
     };
     /** The person's name for a pasted command: git's user.name, quoted for the shell; else a placeholder they fill in. */
     const personName = () => {
         const n = spawnSync('git', ['config', 'user.name'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
         return n ? (/^[\w.@-]+$/.test(n) ? n : `'${n.replace(/'/g, "'\\''")}'`) : '<your name>';
     };
-    const recordPersonRun = (item, name, { by, file, exit, note }) => {
-        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+    const recordPersonRun = (item, name, { by, file, exit, note, read }) => {
+        // the evidence is bound to the content verified, not to whatever a cached read would say
+        hashMemo = read.hashes;
+        sourceMemo = read.state;
+        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || null;
+        // the commit is where it came from, when there is one: provenance, not a condition
+        const dirty = head ? gitPaths(CWD, ['status', '--porcelain', '--no-renames']).map((l) => l.slice(3)).filter(notKit).length > 0 : null;
         const cmdOf = commandOf(name);
         const text = fs.readFileSync(file);
         const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
         fs.mkdirSync(path.dirname(kept), { recursive: true });
         fs.copyFileSync(file, kept);
-        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, commit: head, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
-        console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on ${head.slice(0, 10)}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
+        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, state: read.state, commit: head ?? undefined, uncommitted: dirty ?? undefined, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
+        console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on state ${read.state.slice(0, 12)}${head ? `, commit ${head.slice(0, 10)}${dirty ? ' with uncommitted changes' : ''}` : ''}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
     };
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
@@ -1594,13 +1607,23 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         /** evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note …]: a run a person made outside the agents' budget (field report 44). */
         evidenceImport() {
             const [sub, name] = positional;
-            if (sub !== 'import' || !name) fail('evidence: facet evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note "…"]');
+            if (sub !== 'import' || !name) fail('evidence: facet evidence import <check> --log FILE --exit N --by NAME --state HASH [--note "…"]  (HASH: facet state, before the run)');
             const item = theItem();
-            personRunAllowed(name, opt('by'), opt('commit'));
+            personRunAllowed(name, opt('by'));
             const file = opt('log') && path.resolve(CWD, opt('log'));
             if (!file || !fs.existsSync(file)) fail('evidence import: --log FILE — the whole output of the run, as it was printed');
             if (opt('exit') === undefined || !/^\d+$/.test(String(opt('exit')))) fail('evidence import: --exit N — the exit code of the run');
-            recordPersonRun(item, name, { by: opt('by'), file, exit: Number(opt('exit')), note: opt('note') });
+            const claimed = String(opt('state') ?? '').trim();
+            if (!/^[0-9a-f]{12,}$/.test(claimed)) fail('evidence import: --state HASH — the state of the sources the run was made on, as `facet state` printed it before the run');
+            // the hash given is not trusted: the state is read again here, and must be the one the run was made on
+            const read = stateRead();
+            if (!read.state.startsWith(claimed)) fail(`evidence import: the sources are at state ${read.state.slice(0, 12)}, the run was made on ${claimed.slice(0, 12)} — a log of another state proves nothing here; run it again on this state${path.relative(CWD, file).startsWith('..') ? '' : ' (a log kept inside the project is part of the state: keep it outside, or under .work/)'}`);
+            recordPersonRun(item, name, { by: opt('by'), file, exit: Number(opt('exit')), note: opt('note'), read });
+        },
+        /** state: the state of the sources facet ties evidence to — print it before a run you will import (facet evidence import --state). */
+        state() {
+            if (govern.source === 'off') fail('state: govern.source is "off"');
+            console.log(stateRead().state);
         },
         /** owner run <id> --item ID --by NAME: an owner action that is a registered check (its "check" in facet.json "owner"), run here in the person's terminal — the output shown and kept, the exit code recorded as the person's evidence, the action done when it passes. */
         async owner() {
@@ -1612,6 +1635,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!a.check) fail(`owner run: ${id} names no check to run — do it yourself, then: facet flow did ${id} --item ${item} --by NAME (or give the action "check": "<name>" in facet.json "owner")`);
             // what would refuse the record is said before a long run, not after it
             personRunAllowed(a.check, opt('by'));
+            // the state before the run; the same state after it, or the log is not of one state
+            const before = stateRead();
             const cmd = commandOf(a.check);
             if (!cmd) fail(`owner run: ${a.check} is not a command check — run it yourself and import it: facet evidence import ${a.check} --item ${item} --log FILE --exit N --by NAME`);
             const file = path.join(work, item, 'logs', `owner-${id}-${Date.now()}.log`);
@@ -1626,7 +1651,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 p.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
             });
             await new Promise((resolve) => log.end(resolve));
-            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}` });
+            const after = stateRead();
+            if (after.state !== before.state) {
+                const moved = [...new Set([...before.hashes.keys(), ...after.hashes.keys()])].filter((f) => before.hashes.get(f) !== after.hashes.get(f)).sort();
+                fail(`owner run: the sources changed while ${a.check} ran (${moved.slice(0, 5).join(', ')}${moved.length > 5 ? ` and ${moved.length - 5} more` : ''}) — the log is not of one state, nothing is recorded; the log stays in ${path.relative(CWD, file)}. Run it again with nothing else changing the files`, 1);
+            }
+            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}`, read: after });
             if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Fix it and run again, or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
             say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0` });
             console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
