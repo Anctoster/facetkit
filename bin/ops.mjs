@@ -282,6 +282,23 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const n = spawnSync('git', ['config', 'user.name'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
         return n ? (/^[\w.@-]+$/.test(n) ? n : `'${n.replace(/'/g, "'\\''")}'`) : '<your name>';
     };
+    /** What the red step of an item has shown: the receipt of a check seen failing, else the runs that passed — since the person last answered it or the item was opened again. */
+    const redSeen = (item) => {
+        const mine = ofItem(events(), item);
+        const from = mine.map((e, i) => [e, i]).filter(([e]) => e.kind === 'item.open' || (e.kind === 'answer' && e.step === 'red')).at(-1)?.[1] ?? -1;
+        const reds = mine.filter((e) => e.kind === 'evidence' && e.name === 'red');
+        return { receipt: reds.filter((e) => e.ok).at(-1) ?? null, misses: mine.slice(from + 1).filter((e) => e.kind === 'evidence' && e.name === 'red' && !e.ok && e.receipt?.exit === 0) };
+    };
+    /** A fix set aside as not reproduced, by a person: the item is released with the outcome, not closed — nothing was fixed. */
+    const setAside = (item, n) => {
+        if (opt('outcome') !== 'not-reproduced') fail('flow close: --outcome not-reproduced is the only outcome');
+        if (n.outcome !== 'not-reproduced') fail(`flow close: ${item} did not end red as not reproduced — next is ${n.action} ${n.step ?? ''}`);
+        if (!opt('by') || new Set([...flowDef.steps, ...itemState(events(), item).steps].map((s) => s.agent).filter(Boolean)).has(opt('by'))) fail('flow close --outcome: --by names the person who decides — not an agent');
+        if (!openItems(events(), me).includes(item)) fail(`flow close: ${item} is held by ${holderOf(events(), item)} — it is theirs to set aside`);
+        const left = ownSince(item, 'red').files.filter(notKit);
+        say({ kind: 'item.yield', item, outcome: 'not-reproduced', by: opt('by'), reason: opt('reason') ?? opt('note'), checks: [...new Set(redSeen(item).misses.map((e) => e.check))] });
+        console.log(`${item} set aside by ${opt('by')}: not reproduced. It counts as no closed item and no fix.${left.length ? `\nleft in the tree by red: ${left.join(', ')} — commit it as a guard, or take it out` : ''}\nwith more to go on: facet flow open ${item} --fix --brief <file>`);
+    };
     const recordPersonRun = (item, name, { by, file, exit, note, read }) => {
         // the evidence is bound to the content verified, not to whatever a cached read would say
         hashMemo = read.hashes;
@@ -795,10 +812,11 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     function describe(n) {
         const at = `--item ${n.item}`;
         if (n.action === 'open') return 'OPEN an item: facet plan next shows what is ready; then facet flow open ITEM';
-        if (n.action === 'complete') return `${n.item} is closed.`;
+        if (n.action === 'complete') return n.outcome ? `${n.item} is set aside: ${n.outcome}.` : `${n.item} is closed.`;
         if (n.action === 'close') return `CLOSE ${n.item}: every step is done → facet flow close ${at}`;
         if (n.action === 'ask') {
             const s = itemState(events(), n.item)?.steps.find((x) => x.id === n.step);
+            if (n.outcome === 'not-reproduced') return `ASK THE USER (${n.item} / ${n.step}): ${n.question}\nit does happen — with more to go on (device, data, exact steps): facet flow answer ${n.step} ${at} --text "…"\nit does not, or not now: facet flow close ${at} --outcome not-reproduced --by ${personName()}`;
             // gates that found a defect: an agent corrects it, the person is not asked what the reports already say
             const spent = (itemState(events(), n.item)?.cycles ?? 0) >= (flowDef.rework?.max ?? 2);
             if (s?.gates && s.status === 'blocked' && !spent) return `SEND BACK (${n.item} / ${n.step}): ${n.question}\na defect in the product: facet flow back build ${at} --reason "what the reports name"   (another step's: name it instead of build)\nonly when the gates need a decision of the person: ask, then facet flow answer ${n.step} ${at}`;
@@ -961,10 +979,20 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         end() {
             const item = theItem();
             const stepId = positional[1];
-            const status = opt('status');
             const state = itemState(events(), item);
             const step = state?.steps.find((s) => s.id === stepId);
             if (!step || step.status !== 'running') fail(`flow end: ${item} / ${stepId} is not running`);
+            // a fix whose defect does not show (field report, December, point 17): a finding with its evidence, and the person's
+            // to decide — whatever word the agent ended with, the step waits for them
+            const outcome = opt('outcome');
+            const seen = redSeen(item);
+            if (outcome) {
+                if (outcome !== 'not-reproduced') fail('flow end: --outcome not-reproduced is the only outcome');
+                if (state.mode !== 'fix' || step.phase !== 'red') fail('flow end: --outcome not-reproduced ends the red step of a fix');
+                if (seen.receipt) fail(`flow end: ${seen.receipt.check} was seen failing — the defect shows; end red with --status DONE`);
+                if (!seen.misses.length) fail(`flow end: nothing on record shows that the defect does not appear — run the check that should show it: facet red <check> --item ${item}`);
+            }
+            const status = outcome ? 'NEEDS-USER' : opt('status');
             if (!['DONE', 'BLOCKED', 'NEEDS-USER', 'INTERRUPTED'].includes(status)) fail('flow end: --status DONE|BLOCKED|NEEDS-USER|INTERRUPTED');
             checkForceBy();
             // everything that keeps the step from DONE is said at once (field report 41, and December: refusals came in
@@ -980,6 +1008,11 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             // what a --force passes over is written down with the step's end: which check, which file (one line each)
             const overrode = [];
+            // red of a fix without a failure seen: the build would work on nothing, and the judge would send it back for ever
+            if (status === 'DONE' && state.mode === 'fix' && step.phase === 'red' && !step.assisting && !seen.receipt) {
+                if (flag('force')) overrode.push('red: no check was seen failing');
+                else refused.push(`no check was seen failing before the fix — ${seen.misses.length ? `${[...new Set(seen.misses.map((e) => e.check))].join(', ')} passes. If the defect does not show, say so: facet flow end ${stepId} --item ${item} --outcome not-reproduced` : `facet red <check> --item ${item}`}`);
+            }
             // the handoff is checked while its author is still in the room, not an hour later by the inspector
             const tname = TEMPLATE_OF[stepId];
             const hfile = tname ? path.join(work, item, `${tname}.md`) : null;
@@ -1035,7 +1068,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const lastStart = ofItem(events(), item).filter((e) => e.kind === 'step.start' && e.step === stepId).at(-1)?.at;
             const fresh = hfile && fs.existsSync(hfile) && (!lastStart || fs.statSync(hfile).mtimeMs >= Date.parse(lastStart) - 2000);
             const written = ['NEEDS-USER', 'BLOCKED'].includes(status) && hfile && fs.existsSync(hfile) ? /^##\s*Question\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(fs.readFileSync(hfile, 'utf-8'))?.[1]?.trim() || null : null;
-            const hq = fresh ? written : null;
+            const found = outcome ? `the defect does not show: ${[...new Set(seen.misses.map((e) => e.check))].join(', ')} passes on the version it was reported for (${seen.misses.length} run(s))` : null;
+            const hq = found ? [found, fresh ? written : opt('question')].filter(Boolean).join('. ') : fresh ? written : null;
             // a person is asked something: NEEDS-USER without a question leaves them "see the handoff" and nothing to answer
             if (status === 'NEEDS-USER' && !hq && !opt('question')?.trim()) refused.push(`NEEDS-USER needs the question for the person: "## Question" in ${hfile ? path.relative(CWD, hfile) : 'the step\'s handoff'} written in this run, or --question "…"${written && !fresh ? ' (the handoff\'s "## Question" is from before this run of the step)' : ''}`);
             // the judging step's verdict is its own proof's "## Verdict" (field report, December): read from it, not copied by hand
@@ -1088,7 +1122,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 else produced = undefined;
             }
             // and at its end: what changes after it is not this step's
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, produced, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, outcome, produced, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && !outcome && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
             if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             // and recorded through the same command a person uses, so its rules apply (A3, blockers, the judge's independence)
@@ -1258,6 +1292,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         close() {
             const item = theItem();
             const n = upcoming(item);
+            if (opt('outcome')) return setAside(item, n);
             if (n.action !== 'close' && !flag('force')) fail(`flow close: ${item} is not finished — next is ${n.action} ${n.step ?? ''}`);
             runScan(item);
             // whatever level is required: a change part of which the scan could not read is not released
@@ -1794,6 +1829,14 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!name || !checkNames().includes(name)) fail(`red: name a registered check that shows the defect (known: ${checkNames().join(', ') || 'none — configure govern.checks'})`);
             const state = itemState(events(), item);
             if (state?.steps.some((s) => s.id === 'build' && s.attempts > 0)) fail('red: the build has already started — a red seen now could be the build\'s own; it is recorded before the build');
+            // the search for a defect that does not show has an end (field report, December: one case cost 6.8 M tokens)
+            const limit = Number({ ...FIX_LIMITS, ...(project.fix ?? {}) }.redMisses);
+            const missed = redSeen(item).misses;
+            if (state?.mode === 'fix' && limit > 0 && missed.length >= limit) {
+                console.error(`red: ${missed.length} run(s) passed (${[...new Set(missed.map((e) => e.check))].join(', ')}) — the defect does not show. Stop looking and report it: facet flow end red --item ${item} --outcome not-reproduced`);
+                process.exitCode = 3;
+                return;
+            }
             const r = await runCheck(item, name, { as: 'red', extra: { check: name, commit: spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || undefined } });
             if (!r.recorded) fail(r.exit === 124 ? `red: ${name} ran out of time — that is not a failure for the right reason` : `red: ${name} passes — it does not show the defect yet`, 1);
             console.log(`red receipt: ${name} fails before the fix (${r.value}); the judge runs it again after the build`);
