@@ -310,7 +310,7 @@ const commands = {
         const maxMinutes = count('max-minutes', 10);
         let r;
         try {
-            r = ciVerify({ cwd: CWD, facetBin: fileURLToPath(import.meta.url), project, journal: path.resolve(CWD, opt('journal', project.journal ?? path.join(work, 'journal.jsonl'))), itemId: resolveItemId(item), minLevel: opt('min-level', 'L2'), testCmd: opt('test-cmd', ''), base: opt('base'), max, maxMinutes });
+            r = ciVerify({ cwd: CWD, facetBin: fileURLToPath(import.meta.url), project, journal: path.resolve(CWD, opt('journal', project.journal ?? path.join(work, 'journal.jsonl'))), itemId: resolveItemId(item), minLevel: opt('min-level', 'L2'), testCmd: opt('test-cmd', ''), base: opt('base'), max, maxMinutes, report: opt('out', 'facetkit-report.json') });
         } catch (error) {
             fail(`ci-verify: ${error.message}`);
         }
@@ -318,7 +318,7 @@ const commands = {
         fs.writeFileSync(path.resolve(CWD, out), `${JSON.stringify(r, null, 2)}\n`);
         const e = process.env;
         const runLine = e.GITHUB_RUN_ID ? `${e.GITHUB_WORKFLOW ?? 'workflow'} · run ${e.GITHUB_RUN_ID} · ${String(e.GITHUB_SHA ?? '').slice(0, 7)}` : null;
-        const markdown = renderPrReport({ itemId: r.itemId, level: r.level, minLevel: r.minLevel, passed: r.passed, mode: r.mode, base: r.base, checks: r.checks, reportFile: out, run: runLine });
+        const markdown = renderPrReport({ itemId: r.itemId, level: r.level, minLevel: r.minLevel, passed: r.passed, mode: r.mode, base: r.base, checks: r.checks, nothing: r.nothing, reportFile: out, run: runLine });
         console.log(markdown);
         if (e.GITHUB_STEP_SUMMARY) fs.appendFileSync(e.GITHUB_STEP_SUMMARY, `${markdown}\n`);
         if (e.GITHUB_OUTPUT) fs.appendFileSync(e.GITHUB_OUTPUT, `level=${r.level}\npassed=${r.passed}\n`);
@@ -330,7 +330,8 @@ const commands = {
                 console.error(`ci-verify: the PR comment was not written: ${error.message}`);
             }
         }
-        process.exit(r.passed ? 0 : 1);
+        // 2: nothing failed and nothing was checked, as facet scan says of a part it could not read
+        process.exit(r.passed ? 0 : r.nothing && !Object.values(r.checks).some((c) => c.status === 'FAIL') ? 2 : 1);
     },
 };
 

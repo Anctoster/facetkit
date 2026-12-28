@@ -31,6 +31,8 @@ To ta sama kontrola, którą GitHub Action wykonuje dla pull requesta, tutaj na 
 
 L2 mówi, że testy są zielone. L3 mówi, że zauważyłyby, gdyby zmiana była błędna — i o tę różnicę chodzi w FacetKit. Raport wymienia każdy mutant, którego nikt nie zauważył (`survived: src/price.ts:14`): każdy z nich to brakujący test.
 
+Gdy nic nie zmieniono, nie ma czego oceniać: raport mówi „nothing to check”, nie podaje poziomu, a polecenie kończy się kodem 2.
+
 Aby sprawdzić zatwierdzoną pracę, podaj commit, od którego się zaczyna: `facet ci-verify --base main`.
 
 ## 3. Narzędzia po kolei
