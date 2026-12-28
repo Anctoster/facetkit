@@ -360,6 +360,20 @@ With `govern.territory: "enforce"`, `flow end design --status DONE` holds the li
 
 `facet flow answer <step> --for <agent> --text "…"`: an answer that asks to change another agent's file is that agent's work first, and then the step runs again. An answer that names such a file without `--for` prints a note with the command.
 
+## Files changed: one reading (0.9)
+
+`facet handoff check <step>` holds a handoff to exactly what `facet flow end` will: the same list of the step's own changes, the same words. An agent runs it before it ends, and a project's own script calls it instead of reading handoffs itself: two parsers disagree sooner or later. `facet handoff files <step|file> --json` prints the names a handoff lists, as facet reads them.
+
+Names may be shortened when they stay exact: `src/{a,b}.mjs`, or `a.mjs, b.mjs` on one line. A mask such as `src/*.mjs` lists nothing: it would name files nobody looked at.
+
+Files a tool generates by the hundred are the exception, and the project declares them, not the agent:
+
+```json
+"generated": ["public/shots/**"]
+```
+
+A step that changed them lists the pattern once, as it is declared. Every such step lists it, and its end records how many files each pattern stood for. A pattern starts with a folder named in full; `**` or `*.png` is not used, and is said so. Only the listing is shortened: territory, H2, H4 and the scan still look at every file.
+
 ## Back to build (0.9)
 
 A defect is often found after the build: by a gate, by a check, by the person's full run. `facet flow back [step] --reason "…"` sends the item back to that step (`build` when not named), in turn and with nothing forced:
