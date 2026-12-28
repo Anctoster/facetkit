@@ -66,8 +66,15 @@ test('owner run: a failing run is recorded and the action stays open; nothing ru
 
     const { root, f } = project();
     assert.match(f('owner', 'run', 'full-run', '--item', 'A', '--by', 'slice-builder').stderr, /names the person who ran it/);
-    write(root, 'full.js', 'changed and not committed');
-    assert.match(f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann').stderr, /commit first/);
-    assert.equal(fs.existsSync(path.join(root, 'ran.txt')), false, 'refused before the long run, not after it');
+    // uncommitted work is fine — the run is tied to the content; a file changed while it runs makes it no record
+    write(root, 'full.js', "require('fs').writeFileSync('src.txt', String(Date.now())); console.log('ran')");
+    const moving = f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann');
+    assert.equal(moving.status, 1);
+    assert.match(moving.stderr, /the sources changed while full ran \(src\.txt\) — the log is not of one state, nothing is recorded/);
+    assert.ok(!readJournal(path.join(root, '.facet', 'journal')).some((e) => e.kind === 'evidence' && e.name === 'full'));
+    write(root, 'full.js', "console.log('on an uncommitted tree'); process.exit(0)");
+    const dirty = f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann');
+    assert.equal(dirty.status, 0, dirty.stderr);
+    assert.match(dirty.stdout, /with uncommitted changes/);
     assert.match(f('owner', 'run', 'caps', '--item', 'A', '--by', 'ann').stderr, /caps names no check to run — do it yourself, then: facet flow did caps --item A --by NAME/);
 });
