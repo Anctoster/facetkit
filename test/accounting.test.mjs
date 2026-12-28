@@ -16,8 +16,8 @@ const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin',
 test('the transcripts of a folder are where Claude Code keeps them; the agents\' own are under subagents/', () => {
     // every character that is not a letter or a digit becomes "-" (on Windows the drive too: C:\x → C--x)
     const as = (p) => path.resolve(p).replace(/[^A-Za-z0-9]/g, '-');
-    assert.equal(transcriptDir('/home/ann/VIS_Marina.web', { home: '/h', env: {} }), path.join('/h', '.claude', 'projects', as('/home/ann/VIS_Marina.web')));
-    assert.match(as('/home/ann/VIS_Marina.web'), /-home-ann-VIS-Marina-web$/);
+    assert.equal(transcriptDir('/home/ann/client_site.web', { home: '/h', env: {} }), path.join('/h', '.claude', 'projects', as('/home/ann/client_site.web')));
+    assert.match(as('/home/ann/client_site.web'), /-home-ann-client-site-web$/);
     assert.equal(transcriptDir('/x', { home: '/h', env: { CLAUDE_CONFIG_DIR: '/cfg' } }), path.join('/cfg', 'projects', as('/x')));
     const dir = tmp();
     write(dir, 's1.jsonl', '{}\n');
