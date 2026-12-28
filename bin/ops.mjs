@@ -36,7 +36,7 @@ import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDec
 import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
 import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, globRe, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
-import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
+import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, generatedIn, generatedPatterns, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
 import { checkOwners, outsideTerritory, renderOwners, resolveOwners } from '../lib/ownership.mjs';
@@ -407,6 +407,34 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (!covers.length) return new Set();
         const now = contentHashes(CWD, [...new Set(covers.flatMap((c) => Object.keys(c)))]);
         return new Set(covers.flatMap((c) => Object.keys(c).filter((f) => now[f] === c[f])));
+    };
+    /** The declared patterns of generated files (facet.json "generated"). */
+    const generatedNow = () => generatedPatterns(project.generated).patterns;
+    /**
+     * The files a step must list in its handoff, and the notices that go with them: what it changed itself since its start,
+     * without what another handoff of the item lists or only another agent may change. null for a step that changes no product.
+     */
+    const toList = (item, stepId, step) => {
+        if (!['build', 'ops', 'red', 'spec', 'probe'].includes(stepId)) return { changed: null, notes: [] };
+        const notes = [];
+        const tname = TEMPLATE_OF[stepId];
+        const refused = generatedPatterns(project.generated).refused;
+        if (refused.length) notes.push(`note: "generated" in facet.json: ${refused.join(', ')} is not used — a pattern starts with a folder named in full, as in public/shots/**`);
+        // only what changed since the step's first start is this step's — not what an earlier step left uncommitted
+        const all = ownSince(item, stepId).files.filter(notKit);
+        // files another handoff of this item lists, or that the ownership manifest gives to another agent, are not this step's to list
+        const others = fs.readdirSync(path.join(work, item)).filter((f) => f.endsWith('.md') && f !== `${tname}.md`).flatMap((f) => listedFiles(fs.readFileSync(path.join(work, item, f), 'utf-8')));
+        const manifest = ownersManifest();
+        const terrFile = territoriesNow();
+        // an agent the territories file does not name has no territory to read: nothing is taken off its list (a name
+        // that differs between the flow and the file would otherwise drop every file of the step without a word)
+        const terr = terrFile && step.agent && terrFile.agents.some((a) => a.agent === step.agent) ? terrFile : null;
+        if (terrFile && step.agent && !terr && all.length) notes.push(`note: ${project.territories} names no territory for ${step.agent}: it lists every file it changed (facet territories shows the agents the file knows)`);
+        // with territories, a file the agent may change is its to list even when others may change it too
+        const changed = terr ? filesForStep(mustList(all, terr, { agent: step.agent }), { claimedElsewhere: others }) : terrFile ? filesForStep(all, { claimedElsewhere: others }) : filesForStep(all, { claimedElsewhere: others, owners: manifest ? resolveOwners(all, manifest) : null, agent: step.agent });
+        // without enforce, a file only another agent may change is not refused — but it is said, grouped by who may change it
+        if (terr && govern.territory !== 'enforce') for (const g of othersFiles(all, terr, { agent: step.agent })) notes.push(`territory notice: ${step.agent} changed ${g.files.length} file(s) that only ${g.agents.join(', ')} may change: ${g.files.slice(0, 6).join(', ')}${g.files.length > 6 ? ', …' : ''} (information: govern.territory is not "enforce")`);
+        return { changed, notes };
     };
     const gatesFor = (item, stepId, step) => {
         const ev = events();
@@ -1014,27 +1042,18 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 else refused.push(`no check was seen failing before the fix — ${seen.misses.length ? `${[...new Set(seen.misses.map((e) => e.check))].join(', ')} passes. If the defect does not show, say so: facet flow end ${stepId} --item ${item} --outcome not-reproduced` : `facet red <check> --item ${item}`}`);
             }
             // the handoff is checked while its author is still in the room, not an hour later by the inspector
+            let generated = [];
             const tname = TEMPLATE_OF[stepId];
             const hfile = tname ? path.join(work, item, `${tname}.md`) : null;
             if (status === 'DONE' && hfile && project.handoffCheck !== false) {
                 const tpl = findTemplate([project.templates && path.resolve(CWD, project.templates), path.join(CWD, '.facet', 'templates'), KIT && path.join(KIT, 'templates')], tname);
                 if (tpl && fs.existsSync(hfile)) {
-                    // files the step may not have listed: only for steps that change the product
-                    // only what changed since the step's first start is this step's — not what an earlier step left uncommitted
-                    const all = ['build', 'ops', 'red', 'spec', 'probe'].includes(stepId) ? ownSince(item, stepId).files.filter(notKit) : null;
-                    // files another handoff of this item lists, or that the ownership manifest gives to another agent, are not this step's to list
-                    const others = fs.readdirSync(path.join(work, item)).filter((f) => f.endsWith('.md') && f !== `${tname}.md`).flatMap((f) => listedFiles(fs.readFileSync(path.join(work, item, f), 'utf-8')));
-                    const manifest = ownersManifest();
-                    const terrFile = territoriesNow();
-                    // an agent the territories file does not name has no territory to read: nothing is taken off its list (a name
-                    // that differs between the flow and the file would otherwise drop every file of the step without a word)
-                    const terr = terrFile && step.agent && terrFile.agents.some((a) => a.agent === step.agent) ? terrFile : null;
-                    if (terrFile && step.agent && !terr && all?.length) console.log(`note: ${project.territories} names no territory for ${step.agent}: it lists every file it changed (facet territories shows the agents the file knows)`);
-                    // with territories, a file the agent may change is its to list even when others may change it too
-                    const changed = all && (terr ? filesForStep(mustList(all, terr, { agent: step.agent }), { claimedElsewhere: others }) : terrFile ? filesForStep(all, { claimedElsewhere: others }) : filesForStep(all, { claimedElsewhere: others, owners: manifest ? resolveOwners(all, manifest) : null, agent: step.agent }));
-                    // without enforce, a file only another agent may change is not refused — but it is said, grouped by who may change it
-                    if (all && terr && govern.territory !== 'enforce') for (const g of othersFiles(all, terr, { agent: step.agent })) console.log(`territory notice: ${step.agent} changed ${g.files.length} file(s) that only ${g.agents.join(', ')} may change: ${g.files.slice(0, 6).join(', ')}${g.files.length > 6 ? ', …' : ''} (information: govern.territory is not "enforce")`);
-                    const problems = checkHandoff(fs.readFileSync(hfile, 'utf-8'), tpl, { root: CWD, changed });
+                    // the same list `facet handoff check <step>` holds the handoff to: one reading of "Files changed" for both
+                    const { changed, notes } = toList(item, stepId, step);
+                    for (const n of notes) console.log(n);
+                    const problems = checkHandoff(fs.readFileSync(hfile, 'utf-8'), tpl, { root: CWD, changed, generated: generatedNow() });
+                    generated = generatedIn(fs.readFileSync(hfile, 'utf-8'), changed, generatedNow()).filter((g) => g.listed).map((g) => ({ pattern: g.pattern, files: g.files.length }));
+                    if (generated.length) console.log(`generated files listed by their pattern: ${generated.map((g) => `${g.pattern} (${g.files})`).join(', ')}`);
                     say({ kind: 'evidence', item, name: 'handoff', ok: blocking(problems).length === 0, value: blocking(problems).length, step: stepId, detail: blocking(problems).slice(0, 4).map((p) => `${p.kind} ${p.what}`).join('; ') || undefined });
                     // a criteria block in the handoff is held to the gate now, while its author can still fix it (plan 2.8)
                     const stated = readCriteria(fs.readFileSync(hfile, 'utf-8'));
@@ -1122,7 +1141,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 else produced = undefined;
             }
             // and at its end: what changes after it is not this step's
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, outcome, produced, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && !outcome && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, outcome, produced, generated: generated.length ? generated : undefined, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && !outcome && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
             if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             // and recorded through the same command a person uses, so its rules apply (A3, blockers, the judge's independence)
@@ -2626,17 +2645,32 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             evidence('fitness', r.fresh.length === 0, r.fresh.length, r.fresh.slice(0, 3).map((v) => v.what).join('; ') || undefined);
             if (r.fresh.length) process.exit(1);
         },
-        /** handoff check <step|file>: the handoff against its template, its anchors and the files the step changed. */
+        /**
+         * handoff check <step|file> [--item ID] [--changed] | files <step|file> [--json]: the handoff against its template, its anchors
+         * and the files the step changed — for a step of an open item exactly what `flow end` will hold it to; for a file, --changed
+         * takes every uncommitted file. files: the names "## Files changed" lists, as facet reads them — for a project's own scripts.
+         */
         handoff() {
             const item = theItem(false) ?? opt('item');
             const arg = positional[1];
-            if (positional[0] !== 'check' || !arg) fail('handoff: facet handoff check <step | file> [--item ID]');
+            if (!['check', 'files'].includes(positional[0]) || !arg) fail('handoff: facet handoff check <step | file> [--item ID] [--changed] | files <step | file> [--json]');
             const tname = TEMPLATE_OF[arg] ?? path.basename(arg, '.md');
             const file = TEMPLATE_OF[arg] ? path.join(work, item ?? fail('handoff check: no open item; pass --item'), `${tname}.md`) : path.resolve(CWD, arg);
+            if (positional[0] === 'files') {
+                if (!fs.existsSync(file)) fail(`handoff: ${path.relative(CWD, file)} does not exist`);
+                const text = fs.readFileSync(file, 'utf-8');
+                const patterns = generatedNow().filter((g) => generatedIn(text, [g.replace(/\*+/g, 'x')], [g])[0]?.listed);
+                if (flag('json')) return void console.log(JSON.stringify({ files: listedFiles(text), generated: patterns }));
+                return void console.log([...listedFiles(text), ...patterns.map((g) => `${g}  (generated)`)].join('\n') || 'none');
+            }
             const tpl = findTemplate([project.templates && path.resolve(CWD, project.templates), path.join(CWD, '.facet', 'templates'), KIT && path.join(KIT, 'templates')], opt('template', tname));
             if (!tpl) fail(`handoff: no template "${tname}" (looked in facet.json → templates, .facet/templates and the kit)`);
             if (!fs.existsSync(file)) fail(`handoff: ${path.relative(CWD, file)} does not exist`);
-            const problems = checkHandoff(fs.readFileSync(file, 'utf-8'), tpl, { root: CWD, changed: flag('changed') ? workingChanges(CWD) : null });
+            // a step that has started is held to its own changes, by the rule of `flow end`: both say the same, before it ends
+            const step = TEMPLATE_OF[arg] && item ? itemState(events(), item)?.steps.find((s) => s.id === arg && s.attempts > 0) : null;
+            const own = step ? toList(item, arg, step) : null;
+            for (const n of own?.notes ?? []) console.log(n);
+            const problems = checkHandoff(fs.readFileSync(file, 'utf-8'), tpl, { root: CWD, changed: own ? own.changed : flag('changed') ? workingChanges(CWD).filter(notKit) : null, generated: generatedNow() });
             console.log(renderHandoff(path.relative(CWD, file), problems));
             if (blocking(problems).length) process.exit(1);
         },

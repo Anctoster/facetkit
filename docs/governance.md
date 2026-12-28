@@ -346,6 +346,20 @@ Some actions are the person's by design — writing a baseline, raising a limit,
 
 An action that is a run of a registered check names it — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept" }` — and is asked as `facet owner run full-run --item <id> --by <name>`. That runs the check in the person's terminal with no agent budget and no time limit: the output is shown and kept in the item's logs, the exit code is recorded as evidence the person declared (as `facet evidence import` would), and the action is done when the run passes. A failing run is recorded and the action stays open. The state of the sources is read from disk before and after the run, every file hashed again: when it differs, nothing is recorded and the changed files are named — the log is not of one state. A change made and undone during the run cannot be seen. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
 
+## Files changed: one reading (0.9)
+
+`facet handoff check <step>` holds a handoff to exactly what `facet flow end` will: the same list of the step's own changes, the same words. An agent runs it before it ends, and a project's own script calls it instead of reading handoffs itself: two parsers disagree sooner or later. `facet handoff files <step|file> --json` prints the names a handoff lists, as facet reads them.
+
+Names may be shortened when they stay exact: `src/{a,b}.mjs`, or `a.mjs, b.mjs` on one line. A mask such as `src/*.mjs` lists nothing: it would name files nobody looked at.
+
+Files a tool generates by the hundred are the exception, and the project declares them, not the agent:
+
+```json
+"generated": ["public/shots/**"]
+```
+
+A step that changed them lists the pattern once, as it is declared. Every such step lists it, and its end records how many files each pattern stood for. A pattern starts with a folder named in full; `**` or `*.png` is not used, and is said so. Only the listing is shortened: territory, H2, H4 and the scan still look at every file.
+
 ## Back to build (0.9)
 
 A defect is often found after the build: by a gate, by a check, by the person's full run. `facet flow back [step] --reason "…"` sends the item back to that step (`build` when not named), in turn and with nothing forced:
