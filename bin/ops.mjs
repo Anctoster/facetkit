@@ -344,7 +344,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const wrong = named.filter((x) => !owed.some((o) => o.item === x));
         if (wrong.length) fail(`owner run --batch: --covers ${wrong.join(', ')}: owes no ${a.check}`);
         // what is published is what is committed: a run on uncommitted sources would vouch for something else
-        const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames']).map((l) => l.slice(3)).filter(notKit);
+        // (git asked with the project's own line-ending setting: with it switched off, a file checked out on Windows reads as changed)
+        const dirty = (spawnSync('git', ['status', '--porcelain', '-z', '--no-renames'], { cwd: CWD, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '').split('\0').filter(Boolean).map((l) => l.slice(3)).filter(notKit);
         if (dirty.length) fail(`owner run --batch: uncommitted changes (${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''}) — commit or put them aside first: the run stands for committed fixes`);
         const missing = owed.filter((o) => inHead(o.commit) === false && !named.includes(o.item));
         if (missing.length) console.log(`not in this tree, so not covered by this run: ${missing.map((o) => `${o.item} (${String(o.commit).slice(0, 10)})`).join(', ')} — if one is here under another commit (squashed, rebased): --covers ${missing[0].item}`);
