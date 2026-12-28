@@ -172,3 +172,41 @@ test('ci-verify: a change without source code says the mutation probe is not nee
     assert.equal(v.report.checks.mutate.status, 'NOT-NEEDED');
     assert.match(v.stdout, /Mutation probe \| ➖ not needed \| the change touches no source code/);
 });
+
+test('ci-verify: a run that checked no change gives no level — no git, no commit, nothing changed; a removal is a change', () => {
+    const dir = tmp();
+    write(dir, 'package.json', '{}');
+    write(dir, 'src/a.mjs', 'export const a = 1;\n');
+    write(dir, 'src/old.mjs', 'export const old = 1;\n');
+    const run = (env = {}, ...extra) => spawnSync(process.execPath, [CLI, 'ci-verify', '--test-cmd', 'node -e 0', ...extra], { cwd: dir, encoding: 'utf-8', env: quiet(env) });
+    const json = () => JSON.parse(fs.readFileSync(path.join(dir, 'facetkit-report.json'), 'utf-8'));
+
+    const noGit = run();
+    assert.equal(noGit.status, 1);
+    assert.match(noGit.stdout, /❌ .*level \*\*L0\*\*[\s\S]*not a git repository/);
+    git(dir, 'init', '-q');
+    assert.match(run().stdout, /❌ [\s\S]*no commit yet/);
+    fs.rmSync(path.join(dir, 'facetkit-report.json'));
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'one');
+
+    // twice: the report the first run leaves is not a change of the project
+    for (let i = 0; i < 2; i++) {
+        const r = run();
+        assert.equal(r.status, 2, r.stdout);
+        assert.match(r.stdout, /⚪ FacetKit — nothing to check/);
+        assert.doesNotMatch(r.stdout, /✅ FacetKit|\*\*L\d\*\*/);
+        assert.deepEqual([json().level, json().passed, json().nothing], ['L0', false, true]);
+    }
+
+    // an empty commit in GitHub Actions stays green, and says it checked nothing
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'deploy');
+    const ci = run({ GITHUB_ACTIONS: 'true' });
+    assert.equal(ci.status, 0, ci.stdout + ci.stderr);
+    assert.match(ci.stdout, /⚪ FacetKit — nothing to check/);
+
+    fs.rmSync(path.join(dir, 'src/old.mjs'));
+    const removed = run();
+    assert.equal(removed.status, 0, removed.stdout);
+    assert.match(removed.stdout, /✅ FacetKit — level \*\*L2\*\*[\s\S]*only removes files/);
+});

@@ -31,6 +31,8 @@ This is the same check the GitHub Action runs on a pull request, here on your un
 
 L2 says the tests are green. L3 says they would have noticed if the change were wrong — that is the difference FacetKit is about. The report lists every mutant nobody noticed (`survived: src/price.ts:14`): each one is a test that is missing.
 
+With nothing changed there is nothing to judge: the report says "nothing to check", gives no level, and the command exits 2.
+
 To check committed work instead, give the commit it starts from: `facet ci-verify --base main`.
 
 ## 3. The tools one by one

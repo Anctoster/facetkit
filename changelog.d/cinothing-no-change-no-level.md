@@ -1,0 +1,2 @@
+### Fixed
+- **`facet ci-verify` gives no level when it checked no change.** In a folder without git, and in a project with nothing changed, it printed "✅ L2" and exited 0. Without git, or before the first commit, it now fails and says so. With nothing changed it says "nothing to check", gives no level and exits 2; in GitHub Actions an empty commit still passes while the tests pass, under the same words. The report an earlier run left no longer counts as a change, and a change that only removes files is named as one.
