@@ -936,7 +936,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         adapted = true;
         const state = itemState(events(), item);
         if (!state || state.closed) return [];
-        const files = changedSinceOpen(item);
+        // a baseline the person's run of its check wrote is that run's result, not work that asks for more route: it is left out
+        // while it holds exactly what that run left; the same file changed by anything else counts
+        const byRun = new Map(ofItem(events(), item).filter((e) => e.kind === 'evidence' && e.ok && e.imported?.wrote).flatMap((e) => e.imported.wrote.map((f) => [f, e.outputs?.[f]])));
+        const files = changedSinceOpen(item).filter((f) => !byRun.has(f) || byRun.get(f) !== hashesNow().get(f));
         let plan = null;
         if (files.length) {
             try {

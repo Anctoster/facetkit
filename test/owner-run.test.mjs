@@ -116,3 +116,26 @@ test('owner run: a check that writes its own declared output as it passes is rec
     write(root, 'e2e/baseline.json', '{"by":"hand"}\n');
     assert.match(f('check', '--stale', '--item', 'A').stdout, /touch: .*full/, 'a later change by hand counts');
 });
+
+test('the baseline a person\'s run wrote adds no step to the route; the same file changed by hand does', () => {
+    const root = tmp();
+    write(root, 'full.js', "require('fs').writeFileSync('e2e/baseline.json', '{\"n\":2}')");
+    write(root, 'e2e/baseline.json', '{"n":1}');
+    write(root, 'src/a.js', 'exports.a = 1;\n');
+    write(root, 'facet.json', JSON.stringify({ journal: '.facet/journal', govern: { checks: { full: { run: 'node full.js', outputs: ['e2e/baseline.json'] } } }, owner: [{ id: 'full-run', before: 'open', do: 'x', check: 'full' }] }));
+    write(root, 'facet.items.json', '{}');
+    write(root, '.gitignore', '.facet/\n.work/\n');
+    gitInit(root);
+    const f = (...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: root, encoding: 'utf-8', env: { ...process.env, FACET_WRITER: 'ann' } });
+    const added = () => readJournal(path.join(root, '.facet', 'journal')).filter((e) => e.kind === 'route.adapt');
+    f('flow', 'open', 'A', '--route', '', '--force');
+    write(root, 'src/a.js', 'exports.a = 2;\n');
+    f('flow', 'next');
+    assert.equal(added().length, 0, 'the change of one source file asks for nothing');
+    assert.equal(f('owner', 'run', 'full-run', '--item', 'A', '--by', 'ann').status, 0);
+    f('flow', 'next');
+    assert.equal(added().length, 0, 'nor does the run\'s own result');
+    write(root, 'e2e/baseline.json', '{"n":3}');
+    f('flow', 'next');
+    assert.ok(added().length > 0, 'by hand it is a changed configuration');
+});
