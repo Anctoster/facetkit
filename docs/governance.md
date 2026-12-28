@@ -346,6 +346,20 @@ Some actions are the person's by design — writing a baseline, raising a limit,
 
 An action that is a run of a registered check names it — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept" }` — and is asked as `facet owner run full-run --item <id> --by <name>`. That runs the check in the person's terminal with no agent budget and no time limit: the output is shown and kept in the item's logs, the exit code is recorded as evidence the person declared (as `facet evidence import` would), and the action is done when the run passes. A failing run is recorded and the action stays open. The state of the sources is read from disk before and after the run, every file hashed again: when it differs, nothing is recorded and the changed files are named — the log is not of one state. A change made and undone during the run cannot be seen. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
 
+## Planned files (0.9)
+
+A design lists every file the item creates or changes, with the agent that writes it:
+
+```
+## Planned files
+- src/price/round.mjs — slice-builder
+- test/price/round.test.mjs — spec-falsifier
+```
+
+With `govern.territory: "enforce"`, `flow end design --status DONE` holds the list against the territories (or `owners`) by the rules the build meets later, and refuses all of it at once: a forbidden path, a path in no agent's territory, a path the named agent may not write, a path that is only an agent's with no step in this item. The refusal prints the territories of the agents on the route. A person may allow a file as planned: `facet approve territory:<agent>:<file>`. When a planned file is only an agent's who has an optional step in the flow (a test of `spec-falsifier`), that step comes onto the route, recorded as `route.adapt` with its reason. Without enforce the list is a note. A project whose own `.facet/templates/design.md` lacks the section gets a note, not a refusal: copy the section from the kit's template.
+
+`facet flow answer <step> --for <agent> --text "…"`: an answer that asks to change another agent's file is that agent's work first, and then the step runs again. An answer that names such a file without `--for` prints a note with the command.
+
 ## Back to build (0.9)
 
 A defect is often found after the build: by a gate, by a check, by the person's full run. `facet flow back [step] --reason "…"` sends the item back to that step (`build` when not named), in turn and with nothing forced:

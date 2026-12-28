@@ -10,6 +10,9 @@ signatures, shapes, names; one shared example per seam
 ## Slices
 1. …
 
+## Planned files
+- <path> — <agent that writes it>
+
 ## Data and rollback
 …
 

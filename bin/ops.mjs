@@ -39,8 +39,9 @@ import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, c
 import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
+import { placement, plannedFiles } from '../lib/planned.mjs';
 import { checkOwners, outsideTerritory, renderOwners, resolveOwners } from '../lib/ownership.mjs';
-import { explain as explainTerritory, mustList, othersFiles, overlaps, readTerritories, refusals } from '../lib/territory.mjs';
+import { allowedAgents, explain as explainTerritory, mustList, othersFiles, overlaps, readTerritories, refusals } from '../lib/territory.mjs';
 import { declaredArtifacts, domainSettingsOf, kitDomainFile } from '../lib/domainproof.mjs';
 import { delayOf, findOrigin, FROM } from '../lib/origin.mjs';
 import { checkEcho, fixedOf, renderEcho } from '../lib/echo.mjs';
@@ -390,6 +391,39 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (!covers.length) return new Set();
         const now = contentHashes(CWD, [...new Set(covers.flatMap((c) => Object.keys(c)))]);
         return new Set(covers.flatMap((c) => Object.keys(c).filter((f) => now[f] === c[f])));
+    };
+    /** Who may write a file of this item, by the project's territories or ownership and a person's approvals; null when it has neither. */
+    const writersOf = (item) => {
+        const manifest = ownersManifest();
+        const terr = territoriesNow();
+        if (!manifest && !terr) return null;
+        const granted = (agent) => ofItem(events(), item).filter((e) => e.kind === 'approval' && e.by && e.by !== agent).map((e) => e.what);
+        if (terr) {
+            const forbidden = govern.forbidden ?? DEFAULT_FORBIDDEN;
+            const one = (agent, f) => refusals([f], terr, { agent, approvals: granted(agent), forbidden })[0] ?? null;
+            return { may: (agent, f) => !one(agent, f), who: (f) => allowedAgents(f, terr), banned: (f) => (one('', f)?.why === 'forbidden' ? one('', f).pattern : null), patterns: (agent) => terr.agents.find((x) => x.agent === agent)?.patterns ?? [] };
+        }
+        return { may: (agent, f) => !outsideTerritory([f], manifest, { agent, approvals: granted(agent) }).length, who: (f) => [resolveOwners([f], manifest)[0]?.owner].filter(Boolean), banned: () => null, patterns: () => [] };
+    };
+    /** The planned files of a design against who may write them: the lines to refuse with, what to add to the route; null when nothing can be told. */
+    const placementOf = (item, state, stepId, text) => {
+        const w = writersOf(item);
+        const files = plannedFiles(text);
+        if (w && !files && govern.territory === 'enforce') console.log(`note: the design has no "## Planned files" — whether the build may write its files is not checked now (templates/design.md of the kit has the section)`);
+        if (!w || !files?.length) return null;
+        const after = state.steps.slice(state.steps.findIndex((s) => s.id === stepId) + 1);
+        const route = [...new Set([state.steps.find((s) => s.id === stepId).agent, ...after.filter((s) => s.agent && !s.verdict && s.status !== 'done').map((s) => s.agent)])];
+        const from = flowDef.steps.findIndex((s) => s.id === stepId);
+        const optional = flowDef.steps.slice(from + 1).filter((s) => s.optional && s.agent && !state.steps.some((x) => x.id === s.id));
+        const p = placement(files, { ...w, route, optional });
+        const lines = p.problems.map((x) => x.why === 'forbidden' ? `${x.file} is a forbidden path (${x.pattern}) — plan it elsewhere`
+            : x.why === 'nobody' ? `${x.file} is in no agent's territory`
+                : x.why === 'other' ? `${x.file} may be written by ${x.agents.join(', ')}, not by ${x.agent}`
+                    : `${x.file} may be written only by ${x.agents.join(', ')}, and no step of this item is theirs`);
+        const known = route.filter((a) => w.patterns(a).length).map((a) => `    ${a}: ${w.patterns(a).slice(0, 8).join(', ')}${w.patterns(a).length > 8 ? ', …' : ''}`);
+        const hint = lines.length ? `\n  plan them inside a territory${known.length ? ` of the agents on the route:\n${known.join('\n')}\n ` : ','} or a person allows a file as planned: facet approve territory:<agent>:<file> --item ${item} --by <name>` : '';
+        // nothing is added to the route where territories only inform: the build would not be refused these files
+        return { lines, hint, add: govern.territory === 'enforce' ? p.add : [] };
     };
     const gatesFor = (item, stepId, step) => {
         const ev = events();
@@ -1029,6 +1063,14 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                     overrode.push(...g.map((p) => `${p.kind} ${p.what}`));
                 }
             }
+            // where the design puts its files, while it can still move them (field report, December, point 15)
+            const placed = status === 'DONE' && stepId === 'design' && !step.assisting && hfile && fs.existsSync(hfile) ? placementOf(item, state, stepId, fs.readFileSync(hfile, 'utf-8')) : null;
+            if (placed?.lines.length) {
+                const text = `${path.relative(CWD, hfile)}: ${placed.lines.length} planned file(s) the item cannot write as planned\n${placed.lines.map((l) => `  ✗ ${l}`).join('\n')}${placed.hint}`;
+                if (govern.territory !== 'enforce') console.log(`note: ${text}`);
+                else if (!flag('force')) refused.push(text);
+                else overrode.push(...placed.lines.map((l) => `planned ${l}`));
+            }
             // the question is the agent's own words when its handoff has them (field report 28): the coordinator's retelling is
             // kept beside it. Only a handoff written in this run counts — a question left from an earlier run is stale, and
             // must not beat the --question given now (field report, December)
@@ -1089,6 +1131,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             // and at its end: what changes after it is not this step's
             say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, produced, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            // an agent whose territory holds planned files, and who was not on the route, comes onto it before the work reaches them
+            for (const a of placed?.add ?? []) {
+                const now = itemState(events(), item).steps;
+                const order = flowDef.steps.map((s) => s.id);
+                const before = now.find((s) => order.indexOf(s.id) > order.indexOf(a.step.id) && s.status !== 'done');
+                if (!before) continue;
+                say({ kind: 'route.adapt', item, op: 'insert', step: a.step.id, before: before.id, agent: a.agent, def: { id: a.step.id, agent: a.agent, mode: a.step.mode, phase: a.step.phase }, why: `the design plans ${a.files.slice(0, 3).join(', ')}${a.files.length > 3 ? ` and ${a.files.length - 3} more` : ''}, which only ${a.agent} may write` });
+                console.log(`the route of ${item} changed: + step ${a.step.id} (${a.agent}) before ${before.id} — the design plans ${a.files.join(', ')}`);
+            }
             // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
             if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             // and recorded through the same command a person uses, so its rules apply (A3, blockers, the judge's independence)
@@ -1245,14 +1296,35 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             say({ kind: 'verdict', item, verdict: 'REWORK', fixes: [{ agent: step.agent, mode: cause, note: opt('reason').trim() }], scores: {}, by, returned: { to, grounds: grounds.length ? grounds : undefined, reason: opt('reason').trim() } });
             console.log(`${item}: back to ${to} (${step.agent}) — ${[...grounds, by ? `sent by ${by}` : null].filter(Boolean).join('; ')}: ${opt('reason').trim()}\n\n${describe(upcoming(item))}`);
         },
-        /** flow answer <step> [--text "…"] [--redo]: the person has answered; the step runs again. --redo: the answer is for the helper that asked, not for the step it helps. */
+        /**
+         * flow answer <step> [--text "…"] [--redo | --for AGENT]: the person has answered; the step runs again. --redo: the answer is for
+         * the helper that asked, not for the step it helps. --for AGENT: the answer is first work for another agent of the route
+         * (a test it owns); the step runs again after it.
+         */
         answer() {
             const item = theItem();
             if (flag('redo')) {
                 const s = itemState(events(), item)?.steps.find((x) => x.id === positional[1]);
                 if (!s?.assisted || !s.blockedFor || !['needs-user', 'blocked'].includes(s.status)) fail(`flow answer --redo: ${positional[1]} is not waiting on a helper's question`);
             }
-            say({ kind: 'answer', item, step: positional[1], text: opt('text'), redo: flag('redo') || undefined });
+            const state = itemState(events(), item);
+            const step = state?.steps.find((s) => s.id === positional[1]);
+            if (opt('for')) {
+                if (flag('redo')) fail('flow answer: --redo or --for, not both');
+                if (!step?.agent || !['needs-user', 'blocked', 'pending'].includes(step.status)) fail(`flow answer --for: ${positional[1]} is not waiting (${step?.status ?? 'no such step'})`);
+                const helpers = [...new Set(state.steps.filter((s) => s.agent && s.id !== step.id && !s.verdict && s.agent !== step.agent).map((s) => s.agent))];
+                if (!helpers.includes(opt('for'))) fail(`flow answer --for: no other step of ${item} is ${opt('for')}'s (${helpers.join(', ')})`);
+            }
+            say({ kind: 'answer', item, step: positional[1], text: opt('text'), redo: flag('redo') || undefined, for: opt('for') });
+            // an answer that names files the waiting agent may not write: whose they are is said now, not at its next refusal
+            if (step?.agent && opt('text') && !flag('redo') && !opt('for')) {
+                const w = writersOf(item);
+                const named = [...new Set([...String(opt('text')).matchAll(/(?:[\w@.~-]+\/)+[\w@.-]+\.\w+/g)].map((m) => m[0]))].filter((f) => w && !w.may(step.agent, f));
+                for (const f of named) {
+                    const other = state.steps.map((s) => s.agent).find((a) => a && a !== step.agent && w.may(a, f));
+                    if (other) console.log(`note: ${f} is ${other}'s to write, not ${step.agent}'s. If your answer asks to change it: facet flow answer ${step.id} --item ${item} --for ${other} --text "…"`);
+                }
+            }
             console.log(describe(upcoming(item)));
         },
         close() {

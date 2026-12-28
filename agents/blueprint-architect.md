@@ -13,8 +13,9 @@ Write `.work/<ITEM>/design.md`, at most 80 lines:
 1. **Decision** — the approach in three sentences, and the one alternative you rejected with the reason.
 2. **Contracts** — exact signatures, routes with request and response shapes, table definitions, file and module names. For every seam: the one example of data both sides must accept. These names are binding.
 3. **Slices** — two to six steps, each leaving the build green and verifiable on its own.
-4. **Data and rollback** — migration order, what happens to existing data, how to return to the previous version.
-5. **Risks** — at most three, each with the signal that would reveal it.
+4. **Planned files** — every file the item creates or changes, one per line: `- path — agent that writes it`, or `- none`. `facet territories <path>` says who may write there; a path nobody may write is refused now, not at the build.
+5. **Data and rollback** — migration order, what happens to existing data, how to return to the previous version.
+6. **Risks** — at most three, each with the signal that would reveal it.
 
 Rules:
 - Stay inside the project's stack. A new dependency or a new piece of infrastructure needs an argument and is the user's decision: NEEDS-USER.
