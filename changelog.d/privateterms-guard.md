@@ -1,0 +1,2 @@
+### Security
+- **A private list of terms that must not reach this public repository.** Every pull request is checked against the repository secret `PRIVATE_TERMS` (one term per line: client and site names, people, addresses) — the lines it adds, the names of its files, its commit messages, its title and its description. The list stays out of the repository and the check never prints a term, only where it is and its number. Without the secret, or for a pull request from a fork, nothing is checked. The same script runs locally with `FACET_PRIVATE_TERMS_FILE`.
