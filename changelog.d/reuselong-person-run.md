@@ -1,0 +1,2 @@
+### Added
+- **A person's long run is reused, and recorded as reused** (field report, December, point 2). A check marked `"long": true` that a person ran, passing, on the same state (`facet state`), command and kit is not run again by `facet check`. This saves the 35–40 minutes of a full run. The record says it is reused: `reused` points at the person's run, the isolation stays `declared:<name>`, and it raises no level and replaces no independent run a policy requires. `facet check <name> --rerun` runs it anyway.

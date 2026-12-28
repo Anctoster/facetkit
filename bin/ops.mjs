@@ -294,7 +294,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
         fs.mkdirSync(path.dirname(kept), { recursive: true });
         fs.copyFileSync(file, kept);
-        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, state: read.state, commit: head ?? undefined, uncommitted: dirty ?? undefined, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
+        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, state: read.state, kit: kitVersion() ?? undefined, commit: head ?? undefined, uncommitted: dirty ?? undefined, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
         console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on state ${read.state.slice(0, 12)}${head ? `, commit ${head.slice(0, 10)}${dirty ? ' with uncommitted changes' : ''}` : ''}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
     };
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
@@ -570,7 +570,33 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
      * (`env.flake`, visible on the board, not a waiver) and the check's evidence is the passing runs. Anything less
      * and the failure stands as the product's. `settle` comes from govern.checks.<name>.settle or --settle.
      */
+    /**
+     * A long check (its "long": true) a person ran on exactly this content, with this kit and this command, passing, is not run
+     * again (0.9.x, п. 2в): its result is recorded once more as reused — with the run it comes from and the person's
+     * isolation, never as an independent run, so it raises nothing. `facet check <name> --rerun` runs it anyway.
+     */
+    const reusable = (item, name) => {
+        const conf = typeof govern.checks?.[name] === 'object' ? govern.checks[name] : {};
+        if (conf.long !== true || flag('rerun')) return null;
+        const ev = ofItem(events(), item).filter((e) => e.kind === 'evidence' && e.name === name).at(-1);
+        const run = ev?.reused ? ofItem(events(), item).find((e) => e.kind === 'evidence' && e.name === name && e.at === ev.reused.from && e.imported) : ev;
+        if (!run?.ok || !run.imported?.by || !run.imported.state || !String(run.isolation ?? '').startsWith('declared:')) return null;
+        const cmd = commandOf(name);
+        if (!cmd || run.receipt?.cmd !== sha256(cmd, 16)) return null;
+        if ((run.imported.kit ?? null) !== (kitVersion() ?? null)) return null;
+        const read = stateRead();
+        return read.state === run.imported.state ? { run, read } : null;
+    };
     const settledCheck = async (item, name) => {
+        const reuse = reusable(item, name);
+        if (reuse) {
+            const { run, read } = reuse;
+            hashMemo = read.hashes;
+            sourceMemo = read.state;
+            say({ kind: 'evidence', item, name, ok: true, value: `reused: run by ${run.imported.by}`, reused: { from: run.at, by: run.imported.by, state: run.imported.state }, receipt: run.receipt, ...bound(item, name), isolation: run.isolation });
+            console.log(`↺ ${name}: not run again — ${run.imported.by}'s run of ${run.at.slice(0, 16)} on this same state (${read.state.slice(0, 12)}), kit and command is reused; recorded as reused, not as an independent run (facet check ${name} --rerun runs it)`);
+            return { ok: true, reused: true };
+        }
         const first = await runCheck(item, name);
         const conf = typeof govern.checks?.[name] === 'object' ? govern.checks[name] : {};
         const settle = Number(opt('settle', conf.settle ?? 0));
