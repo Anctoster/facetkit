@@ -55,3 +55,9 @@ test('a --help after "--" belongs to the command run, not to facet', () => {
     assert.doesNotMatch(r.stdout, /usage only/);
     assert.equal(fs.readFileSync(path.join(root, 'ran.txt'), 'utf-8'), '--help', 'the command got its own --help');
 });
+
+test('the usage is the command\'s own comment, not code after a "/**" inside a string', () => {
+    const r = project().f('handoff', '--help');
+    assert.match(r.stdout, /handoff check <step\|file> \[--item ID\]/);
+    assert.doesNotMatch(r.stdout, /readJson|const file/);
+});
