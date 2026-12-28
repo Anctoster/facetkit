@@ -304,10 +304,12 @@ A failure the machine caused is told from one the product caused only with evide
 A full run a person made on an idle machine comes in without spending the agents' budget:
 
 ```bash
-facet evidence import accept --log full.log --exit 0 --by ann --note "idle machine, 28 min"
+facet state                     # before the run: the state of the sources it is made on
+npm run accept > ~/full.log 2>&1; echo $?
+facet evidence import accept --log ~/full.log --exit 0 --by ann --state <the hash> --note "idle machine, 28 min"
 ```
 
-It is refused for another commit than the working tree's, for uncommitted changes to tracked files, and for an agent's name. It is recorded with the receipt of the registered command and the hash of the log (kept in the item's folder), as isolation `declared:<name>` — a person's statement, not an independent witness.
+The run is tied to the content it was made on, not to a commit: the commit step comes after the proof, so the tree is usually uncommitted. `facet state` hashes every file facet tracks for evidence (not the journal, the kit's folders or what git ignores) and the project's declaration. The import reads the state again itself and refuses when it is not the one given — a log kept inside the project is part of the state, so keep it outside or under `.work/`. It is refused for an agent's name too. It is recorded with the receipt of the registered command, the hash of the log (kept in the item's folder), the state, and the commit with whether the tree had uncommitted changes (provenance, not a condition), as isolation `declared:<name>` — a person's statement, not an independent witness. Freshness afterwards is as for any evidence: by the content of the files the check covers.
 
 ## Surface (0.9)
 
@@ -340,7 +342,7 @@ Some actions are the person's by design — writing a baseline, raising a limit,
 
 `facet flow did baseline --by ann` records it; an agent's name is refused. What is asked comes as commands to paste: `<item>` (or `<ITEM>`, `{item}`) in `do` becomes the item's id, and `--by` is filled with git's `user.name` when there is one.
 
-An action that is a run of a registered check names it — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept" }` — and is asked as `facet owner run full-run --item <id> --by <name>`. That runs the check in the person's terminal with no agent budget and no time limit: the output is shown and kept in the item's logs, the exit code is recorded as evidence the person declared (as `facet evidence import` would), and the action is done when the run passes. A failing run is recorded and the action stays open. A tree that differs from its commit is refused before the run starts, not after it. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
+An action that is a run of a registered check names it — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept" }` — and is asked as `facet owner run full-run --item <id> --by <name>`. That runs the check in the person's terminal with no agent budget and no time limit: the output is shown and kept in the item's logs, the exit code is recorded as evidence the person declared (as `facet evidence import` would), and the action is done when the run passes. A failing run is recorded and the action stays open. The state of the sources is read from disk before and after the run, every file hashed again: when it differs, nothing is recorded and the changed files are named — the log is not of one state. A change made and undone during the run cannot be seen. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
 
 ## A fix: the short route (0.9)
 
@@ -387,3 +389,5 @@ Conservative invalidation re-runs everything after any edit. Trust decay narrows
 Its scope is those files plus everything they import, recomputed on every reading — a new import widens it. Evidence stores the digest of its scope; when the digest still matches, the evidence is fresh however much else changed. `facet proof decay` lists each check as fresh, decayed (with the files that reached it) or unbound, gives the share still standing, and names changed files that no check covers. `facet check --stale` runs only the decayed ones.
 
 Two things keep this from becoming a way to skip work: a check without `covers` stands for every file, and the security scan never declares a scope.
+
+A check may also name its own outputs — files it or the green step writes as its result, such as a screenshot baseline: `"accept": { "run": "npm run accept", "outputs": ["e2e/baseline.json"] }` (globs as in "Files changed"). The evidence keeps the hash of each output as the check left it. When the green step rewrites one after the check passed, green's end records the exact content it produced for that evidence, and the check stays fresh while the file holds it. Nothing else is exempt: a change by hand, a change while another step ran, a later change of the same file, or a check that failed makes it stale as before; another check that covers the file goes stale too, since it did not write it. H2 is not affected.

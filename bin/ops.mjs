@@ -35,7 +35,7 @@ import { history as gitHistory } from '../lib/atlas.mjs';
 import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDecision } from '../lib/decisions.mjs';
 import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
-import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
+import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, globRe, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
 import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
@@ -257,32 +257,45 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         return configured && /^\d{4}-\d{2}-\d{2}$/.test(configured) && configured > today ? configured : today;
     };
     const commandOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].run : govern.checks?.[name]) ?? null;
-    /** A run a person makes outside the agents' budget is recorded only for a registered check, by a person, of this commit with a clean tree (field report 44). */
-    const personRunAllowed = (name, by, commit) => {
+    /**
+     * A run a person makes outside the agents' budget is recorded only for a registered check, by a person (field report 44),
+     * and only of the content it was run on (0.9.x, п. 2): the state of the sources, not a commit — the commit step comes
+     * after the proof, so a person's full run is made on an uncommitted tree.
+     */
+    const personRunAllowed = (name, by) => {
         if (!checkNames().includes(name)) fail(`evidence import: "${name}" is not a registered check (known: ${checkNames().join(', ')})`);
         const agents = new Set(flowDef.steps.map((s) => s.agent).filter(Boolean));
         if (!by || agents.has(by)) fail('evidence import: --by names the person who ran it — not an agent of the route');
-        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
-        const at = commit ?? head;
-        if (!head || !at || !head.startsWith(at) && !at.startsWith(head.slice(0, at.length))) fail(`evidence import: the run was made on ${at}, the working tree is at ${head?.slice(0, 10) ?? '?'} — a log of another state proves nothing here; run it on this commit`);
-        const dirty = gitPaths(CWD, ['status', '--porcelain', '--no-renames', '--untracked-files=no']).map((l) => l.slice(3)).filter(notKit);
-        if (dirty.length) fail(`evidence import: ${dirty.length} tracked file(s) differ from ${head.slice(0, 10)} (${dirty.slice(0, 3).join(', ')}) — the log is of the commit, not of this tree; commit first`);
-        return head;
+        if (govern.source === 'off') fail('evidence import: govern.source is "off" — without a state of the sources a person\'s run cannot be tied to what it ran on');
+    };
+    /**
+     * The state of the sources read now from disk, every file hashed again — no cache, no memo — so a change during a long
+     * run cannot hide behind an unchanged size and time. What it stands for: every file facet tracks for evidence (not the
+     * journal, not the kit's folders, not what git ignores), and the declaration of the project.
+     */
+    const stateRead = () => {
+        const hashes = fileHashes(CWD, { ignore: sourceIgnore(), include: govern.inputs ?? [] });
+        return { hashes, state: sourceState(CWD, { ignore: sourceIgnore(), hashes }).state };
     };
     /** The person's name for a pasted command: git's user.name, quoted for the shell; else a placeholder they fill in. */
     const personName = () => {
         const n = spawnSync('git', ['config', 'user.name'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
         return n ? (/^[\w.@-]+$/.test(n) ? n : `'${n.replace(/'/g, "'\\''")}'`) : '<your name>';
     };
-    const recordPersonRun = (item, name, { by, file, exit, note }) => {
-        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim();
+    const recordPersonRun = (item, name, { by, file, exit, note, read }) => {
+        // the evidence is bound to the content verified, not to whatever a cached read would say
+        hashMemo = read.hashes;
+        sourceMemo = read.state;
+        const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || null;
+        // the commit is where it came from, when there is one: provenance, not a condition
+        const dirty = head ? gitPaths(CWD, ['status', '--porcelain', '--no-renames']).map((l) => l.slice(3)).filter(notKit).length > 0 : null;
         const cmdOf = commandOf(name);
         const text = fs.readFileSync(file);
         const kept = path.join(work, item, 'logs', `imported-${name}-${Date.now()}.log`);
         fs.mkdirSync(path.dirname(kept), { recursive: true });
         fs.copyFileSync(file, kept);
-        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, commit: head, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
-        console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on ${head.slice(0, 10)}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
+        say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, state: read.state, commit: head ?? undefined, uncommitted: dirty ?? undefined, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
+        console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on state ${read.state.slice(0, 12)}${head ? `, commit ${head.slice(0, 10)}${dirty ? ' with uncommitted changes' : ''}` : ''}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
     };
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
@@ -467,10 +480,43 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const graphNow = () => (graphMemo ??= buildGraph(CWD, sourceDirs()));
     // trust decay: what each check stands for. A check declares "covers"; one that does not covers everything.
     const coversOf = (name) => (typeof govern.checks?.[name] === 'object' ? govern.checks[name].covers : null) ?? govern.covers?.[name] ?? ['**'];
-    const scopesFor = (names) => (govern.source === 'off' ? null : scopesNow(hashesNow(), Object.fromEntries(names.map((n) => [n, coversOf(n)])), graphNow()));
+    const scopesFor = (names, item = null) => {
+        if (govern.source === 'off') return null;
+        const sc = scopesNow(hashesNow(), Object.fromEntries(names.map((n) => [n, coversOf(n)])), graphNow());
+        if (!item) return sc;
+        // a check's own outputs, rewritten by the green step after it passed, keep it fresh (0.9.x, п. 2б): those files are
+        // counted as they were when the check passed — only for that check, only while they hold what green wrote
+        for (const name of names) {
+            const ex = outputsExempt(item, name);
+            if (!ex.size || !sc[name]) continue;
+            const list = sc[name].list.filter((f) => !(ex.has(f) && ex.get(f) === undefined));
+            sc[name] = { ...sc[name], digest: sha256(list.map((f) => `${f}:${ex.has(f) ? ex.get(f) : (hashesNow().get(f) ?? 'absent')}`).join('\n'), 32), exempt: [...ex.keys()] };
+        }
+        return sc;
+    };
+    /** The files a check declares as its own outputs ("outputs" of the check in govern.checks), e.g. a baseline it writes. */
+    const outputsOf = (name) => (typeof govern.checks?.[name] === 'object' && Array.isArray(govern.checks[name].outputs) ? govern.checks[name].outputs.filter((g) => typeof g === 'string') : []);
+    const isOutputOf = (name, f) => outputsOf(name).map(globRe).some((re) => re.test(f));
+    /**
+     * Output files of a check that changed after its last passing evidence only as the green step wrote them: file → its
+     * hash in that evidence (undefined: it did not exist then). Each needs a record of green, at its end, of the exact hash
+     * it produced for this evidence; a later change — by hand, by another step — no longer matches it, and counts.
+     */
+    const outputsExempt = (item, name) => {
+        const out = new Map();
+        if (!outputsOf(name).length) return out;
+        const mine = ofItem(events(), item);
+        const last = mine.map((e, i) => [e, i]).filter(([e]) => e.kind === 'evidence' && e.name === name).at(-1);
+        if (!last || !last[0].ok || !last[0].outputs) return out;
+        const [ev, at] = last;
+        const produced = new Map();
+        for (const e of mine.slice(at + 1)) if (e.kind === 'step.end' && Array.isArray(e.produced)) for (const p of e.produced) if (p.check === name && p.evidence === ev.at) produced.set(p.file, p.hash);
+        for (const [f, h] of produced) if ((hashesNow().get(f) ?? 'absent') === h && isOutputOf(name, f)) out.set(f, ev.outputs[f]);
+        return out;
+    };
     const evidenceNames = (item) => [...new Set([...checkNames(), ...events().filter((e) => e.kind === 'evidence' && e.item === item).map((e) => e.name)])];
     const digestsFor = (item) => {
-        const sc = scopesFor(evidenceNames(item));
+        const sc = scopesFor(evidenceNames(item), item);
         return sc ? Object.fromEntries(Object.entries(sc).map(([k, v]) => [k, v.digest])) : null;
     };
     const kitVersion = () => (KIT ? readJson(path.join(KIT, 'package.json'), {}).version ?? null : null);
@@ -502,7 +548,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             fs.writeFileSync(file, JSON.stringify(Object.fromEntries(hashesNow())));
         }
         const sc = scopesFor([name])[name];
-        return { state: src, env: envNow().digest, isolation: envNow().isolation, run: process.env.FACET_RUN ?? undefined, scope: { digest: sc.digest, files: sc.files } };
+        // the hashes of the check's own outputs as it leaves them: what a later rewrite by green is compared with
+        const outs = outputsOf(name).length ? Object.fromEntries([...hashesNow()].filter(([f]) => isOutputOf(name, f))) : null;
+        return { state: src, env: envNow().digest, isolation: envNow().isolation, run: process.env.FACET_RUN ?? undefined, scope: { digest: sc.digest, files: sc.files }, outputs: outs ?? undefined };
     };
     const judged = (item) => {
         const cal = calibration(events());
@@ -990,8 +1038,23 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 }
             }
             if (tokens === undefined && step.agent && project.cost?.auto !== false) console.log(`no transcript of ${step.agent} since the step started (looked in ${project.cost?.transcripts ?? transcriptDir(CWD)}): its tokens are not counted — pass --tokens N with the total the call reported`);
+            // green rewriting a passing check's own outputs (a baseline) records the exact content it produced, for that
+            // evidence: the check stays fresh while the file holds it (0.9.x, п. 2б). Only what changed while green ran
+            let produced;
+            if (status === 'DONE' && (step.phase === 'green' || stepId === 'green')) {
+                const mineNow = ofItem(events(), item);
+                const changedByGreen = new Set(ownSince(item, stepId, mineNow).files);
+                produced = checkNames().flatMap((name) => {
+                    const ev = mineNow.filter((e) => e.kind === 'evidence' && e.name === name).at(-1);
+                    if (!ev?.ok || !ev.outputs) return [];
+                    const files = [...new Set([...Object.keys(ev.outputs), ...[...hashesNow().keys()].filter((f) => isOutputOf(name, f))])];
+                    return files.filter((f) => changedByGreen.has(f) && (hashesNow().get(f) ?? 'absent') !== (ev.outputs[f] ?? 'absent')).map((f) => ({ check: name, file: f, hash: hashesNow().get(f) ?? 'absent', evidence: ev.at }));
+                });
+                if (produced.length) console.log(`green rewrote the outputs of ${[...new Set(produced.map((p) => p.check))].join(', ')} (${produced.map((p) => p.file).join(', ')}): recorded; the checks stay fresh while these files hold what green wrote`);
+                else produced = undefined;
+            }
             // and at its end: what changes after it is not this step's
-            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
+            say({ kind: 'step.end', item, step: stepId, agent: step.agent, status, produced, mark: markNow(CWD, events()) ?? undefined, criteria: claimed, tokens, tokensFrom, tokenParts, for: opt('for'), question: hq ?? opt('question'), retold: hq && opt('question') && opt('question') !== hq ? opt('question') : undefined, forced: status === 'DONE' && flag('force') ? true : undefined, reason: status === 'DONE' && flag('force') ? opt('reason') : undefined, by: status === 'DONE' && flag('force') && opt('by') ? opt('by') : undefined, overrode: overrode.length ? overrode.slice(0, 40) : undefined });
             // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
             if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             // and recorded through the same command a person uses, so its rules apply (A3, blockers, the judge's independence)
@@ -1462,7 +1525,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             let wanted = positional.length ? positional : checkNames();
             if (flag('stale')) {
                 // only what the changes since the last run actually touch
-                const d = decay(events(), item, { hashes: hashesNow(), scopes: scopesFor(evidenceNames(item)), snapshotOf: (src) => readJson(snapshotFile(item, src), null) });
+                const d = decay(events(), item, { hashes: hashesNow(), scopes: scopesFor(evidenceNames(item), item), snapshotOf: (src) => readJson(snapshotFile(item, src), null) });
                 const have = new Set(d.rows.filter((r) => r.state === 'fresh' && r.ok).map((r) => r.name));
                 wanted = checkNames().filter((n) => !have.has(n));
                 if (!wanted.length) return void console.log('check: every check still stands for these sources — nothing to run');
@@ -1594,13 +1657,23 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         /** evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note …]: a run a person made outside the agents' budget (field report 44). */
         evidenceImport() {
             const [sub, name] = positional;
-            if (sub !== 'import' || !name) fail('evidence: facet evidence import <check> --log FILE --exit N --by NAME [--commit SHA] [--note "…"]');
+            if (sub !== 'import' || !name) fail('evidence: facet evidence import <check> --log FILE --exit N --by NAME --state HASH [--note "…"]  (HASH: facet state, before the run)');
             const item = theItem();
-            personRunAllowed(name, opt('by'), opt('commit'));
+            personRunAllowed(name, opt('by'));
             const file = opt('log') && path.resolve(CWD, opt('log'));
             if (!file || !fs.existsSync(file)) fail('evidence import: --log FILE — the whole output of the run, as it was printed');
             if (opt('exit') === undefined || !/^\d+$/.test(String(opt('exit')))) fail('evidence import: --exit N — the exit code of the run');
-            recordPersonRun(item, name, { by: opt('by'), file, exit: Number(opt('exit')), note: opt('note') });
+            const claimed = String(opt('state') ?? '').trim();
+            if (!/^[0-9a-f]{12,}$/.test(claimed)) fail('evidence import: --state HASH — the state of the sources the run was made on, as `facet state` printed it before the run');
+            // the hash given is not trusted: the state is read again here, and must be the one the run was made on
+            const read = stateRead();
+            if (!read.state.startsWith(claimed)) fail(`evidence import: the sources are at state ${read.state.slice(0, 12)}, the run was made on ${claimed.slice(0, 12)} — a log of another state proves nothing here; run it again on this state${path.relative(CWD, file).startsWith('..') ? '' : ' (a log kept inside the project is part of the state: keep it outside, or under .work/)'}`);
+            recordPersonRun(item, name, { by: opt('by'), file, exit: Number(opt('exit')), note: opt('note'), read });
+        },
+        /** state: the state of the sources facet ties evidence to — print it before a run you will import (facet evidence import --state). */
+        state() {
+            if (govern.source === 'off') fail('state: govern.source is "off"');
+            console.log(stateRead().state);
         },
         /** owner run <id> --item ID --by NAME: an owner action that is a registered check (its "check" in facet.json "owner"), run here in the person's terminal — the output shown and kept, the exit code recorded as the person's evidence, the action done when it passes. */
         async owner() {
@@ -1612,6 +1685,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!a.check) fail(`owner run: ${id} names no check to run — do it yourself, then: facet flow did ${id} --item ${item} --by NAME (or give the action "check": "<name>" in facet.json "owner")`);
             // what would refuse the record is said before a long run, not after it
             personRunAllowed(a.check, opt('by'));
+            // the state before the run; the same state after it, or the log is not of one state
+            const before = stateRead();
             const cmd = commandOf(a.check);
             if (!cmd) fail(`owner run: ${a.check} is not a command check — run it yourself and import it: facet evidence import ${a.check} --item ${item} --log FILE --exit N --by NAME`);
             const file = path.join(work, item, 'logs', `owner-${id}-${Date.now()}.log`);
@@ -1626,7 +1701,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 p.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
             });
             await new Promise((resolve) => log.end(resolve));
-            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}` });
+            const after = stateRead();
+            if (after.state !== before.state) {
+                const moved = [...new Set([...before.hashes.keys(), ...after.hashes.keys()])].filter((f) => before.hashes.get(f) !== after.hashes.get(f)).sort();
+                fail(`owner run: the sources changed while ${a.check} ran (${moved.slice(0, 5).join(', ')}${moved.length > 5 ? ` and ${moved.length - 5} more` : ''}) — the log is not of one state, nothing is recorded; the log stays in ${path.relative(CWD, file)}. Run it again with nothing else changing the files`, 1);
+            }
+            recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}`, read: after });
             if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Fix it and run again, or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
             // a mark, as flow did records: what the person changed for the action is theirs, not the next step's
             say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0`, mark: markNow(CWD, events()) ?? undefined });
@@ -1725,7 +1805,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (packFile && !SAFE_ITEM.test(String(packed?.item ?? ''))) fail(`proof: ${opt('pack')} is not a proof pack (no usable item id)`);
             const item = packed?.item ?? opt('item') ?? positional[1] ?? openItems(events(), me)[0] ?? closedItems(events()).at(-1);
             if (!item) fail('proof: no item (facet proof create|verify|status --item ID)');
-            const options = { policy: policy(), checks: checkNames(), project: projectFacts(), ignore: sourceIgnore(), include: inputs(), scopes: scopesFor(evidenceNames(item)), trust: trustNow(), requireSignature: !!govern.requireSignature, benchmark: kitBenchmark() };
+            const options = { policy: policy(), checks: checkNames(), project: projectFacts(), ignore: sourceIgnore(), include: inputs(), scopes: scopesFor(evidenceNames(item), item), trust: trustNow(), requireSignature: !!govern.requireSignature, benchmark: kitBenchmark() };
             const file = packFile ?? proofPath(work, item);
             if (sub === 'decay') {
                 const d = decay(events(), item, { hashes: hashesNow(), scopes: options.scopes ?? {}, snapshotOf: (src) => readJson(snapshotFile(item, src), null) });
