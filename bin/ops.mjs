@@ -1734,7 +1734,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}`, read: after });
             if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Fix it and run again, or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
-            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0` });
+            // a mark, as flow did records: what the person changed for the action is theirs, not the next step's
+            say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0`, mark: markNow(CWD, events()) ?? undefined });
             console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
         },
         /** red <check> [--item ID]: the red receipt (field report 37) — a registered check seen failing before the build; the judge of a fix runs it again. */

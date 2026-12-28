@@ -52,7 +52,8 @@ test('owner run: the check runs in the person\'s terminal; output kept, exit rec
     const ev = journal().filter((e) => e.kind === 'evidence' && e.name === 'full').at(-1);
     assert.deepEqual([ev.ok, ev.imported.by, ev.isolation, ev.receipt.exit], [true, 'ann', 'declared:ann', 0]);
     assert.match(fs.readFileSync(path.join(root, ev.imported.log), 'utf-8'), /42 passed/, 'and kept');
-    assert.ok(journal().some((e) => e.kind === 'owner.done' && e.action === 'full-run' && e.by === 'ann'));
+    const done = journal().find((e) => e.kind === 'owner.done' && e.action === 'full-run' && e.by === 'ann');
+    assert.match(done.mark?.head ?? '', /^[0-9a-f]{40}$/, 'the action carries a mark, as flow did does');
     assert.doesNotMatch(f('flow', 'next').stdout, /full-run:/, 'no longer asked');
 });
 
