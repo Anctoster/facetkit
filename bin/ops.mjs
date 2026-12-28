@@ -797,7 +797,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         if (n.action === 'open') return 'OPEN an item: facet plan next shows what is ready; then facet flow open ITEM';
         if (n.action === 'complete') return `${n.item} is closed.`;
         if (n.action === 'close') return `CLOSE ${n.item}: every step is done → facet flow close ${at}`;
-        if (n.action === 'ask') return `ASK THE USER (${n.item} / ${n.step}): ${n.question}\nafter the answer: facet flow answer ${n.step} ${at}`;
+        if (n.action === 'ask') {
+            const s = itemState(events(), n.item)?.steps.find((x) => x.id === n.step);
+            // gates that found a defect: an agent corrects it, the person is not asked what the reports already say
+            const spent = (itemState(events(), n.item)?.cycles ?? 0) >= (flowDef.rework?.max ?? 2);
+            if (s?.gates && s.status === 'blocked' && !spent) return `SEND BACK (${n.item} / ${n.step}): ${n.question}\na defect in the product: facet flow back build ${at} --reason "what the reports name"   (another step's: name it instead of build)\nonly when the gates need a decision of the person: ask, then facet flow answer ${n.step} ${at}`;
+            return `ASK THE USER (${n.item} / ${n.step}): ${n.question}\nafter the answer: facet flow answer ${n.step} ${at}${s?.assisted && s.blockedFor ? ` --text "…"   (for ${s.blockedFor}, which asked while helping: add --redo)` : ''}`;
+        }
         if (n.action === 'manual') return `DO IT YOURSELF (${n.item} / ${n.step}): ${n.what}\nbefore: facet flow start ${n.step} ${at}   after: facet flow end ${n.step} ${at} --status DONE`;
         // every line a command the person can paste as it is (field report, December): this item's id in place of <item>,
         // the person's name from git when known, and a check run through facet owner run — output kept, exit code recorded
@@ -934,7 +940,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const step = state?.steps.find((s) => s.id === stepId);
             if (!step) fail(`flow start: no step "${stepId}" in ${item} (steps: ${state?.steps.map((s) => s.id).join(', ')})`);
             const n = upcoming(item);
-            if (n.step !== stepId && !flag('force')) fail(`flow start: the next step of ${item} is "${n.step ?? n.action}", not "${stepId}". Steps are not skipped; --force records an exception.`);
+            if (n.step !== stepId && !flag('force')) fail(`flow start: the next step of ${item} is "${n.step ?? n.action}", not "${stepId}". Steps are not skipped; --force records an exception.${step.status === 'done' && step.agent && !step.verdict && !step.bookkeeping ? ` A defect found after ${stepId} sends the item back to it without force: facet flow back ${stepId} --item ${item} --reason "…"` : ''}`);
             const { model } = n.step === stepId && n.model ? n : pickModel(step, state);
             const rules = rulesFor(step, item);
             checkForceBy();
@@ -1034,7 +1040,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (status === 'NEEDS-USER' && !hq && !opt('question')?.trim()) refused.push(`NEEDS-USER needs the question for the person: "## Question" in ${hfile ? path.relative(CWD, hfile) : 'the step\'s handoff'} written in this run, or --question "…"${written && !fresh ? ' (the handoff\'s "## Question" is from before this run of the step)' : ''}`);
             // the judging step's verdict is its own proof's "## Verdict" (field report, December): read from it, not copied by hand
             const proofFile = step.verdict && !step.assisting ? path.join(work, item, `${TEMPLATE_OF[stepId] ?? 'proof'}.md`) : null;
-            const judged = proofFile && status === 'DONE' ? (fs.existsSync(proofFile) ? proofOf(fs.readFileSync(proofFile, 'utf-8')) : { verdict: null, missing: true }) : null;
+            // one left from an earlier round is not this run's: a PASS from before a return must not stand for the corrected product
+            const proofFresh = proofFile && fs.existsSync(proofFile) && (!step.startedAt || fs.statSync(proofFile).mtimeMs >= Date.parse(step.startedAt) - 2000);
+            const judged = proofFile && status === 'DONE' ? (proofFresh ? proofOf(fs.readFileSync(proofFile, 'utf-8')) : { verdict: null, missing: true }) : null;
             if (judged?.verdict === 'NEEDS-USER' && !flag('force')) refused.push(`${path.relative(CWD, proofFile)} says NEEDS-USER: end the step --status NEEDS-USER --question "…", not DONE`);
             if (refused.length) fail(`${refused.join('\n\n')}\n\nflow end: the step is not DONE. Give all of these lines to ${step.agent ?? 'the step'} at once and end the step again (or --force --reason "…", recorded and shown by facet assure and facet trust).`, 1);
             // the step's tokens from the agents' own transcripts when none were typed (field report 42): every run of the step since it started, summed
@@ -1084,7 +1092,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // a person who forced the end over a refusal, by name, waives it as they would a forced start (field report, December)
             if (status === 'DONE' && overrode.length) forcedByPerson(item, `${stepId} ended DONE over ${overrode.length} refusal(s)`);
             // and recorded through the same command a person uses, so its rules apply (A3, blockers, the judge's independence)
-            if (judged && !judged.verdict) console.log(`note: ${path.relative(CWD, proofFile)} ${judged.missing ? 'does not exist' : 'has no verdict in its "## Verdict" section'} — nothing to record; the verdict is the person's to record: facet flow verdict PASS|REWORK --item ${item}`);
+            if (judged && !judged.verdict) console.log(`note: ${path.relative(CWD, proofFile)} ${judged.missing ? (fs.existsSync(proofFile) ? 'was not written in this run' : 'does not exist') : 'has no verdict in its "## Verdict" section'} — nothing to record; the verdict is the person's to record: facet flow verdict PASS|REWORK --item ${item}`);
             if (judged?.verdict && judged.verdict !== 'NEEDS-USER' && KIT) {
                 const args = ['flow', 'verdict', judged.verdict, '--item', item, ...(judged.fixes.length ? ['--fix', judged.fixes.join(',')] : []), ...(judged.scores.length ? ['--score', judged.scores.join(',')] : []), '--from-proof'];
                 const v = spawnSync(process.execPath, [path.join(KIT, 'bin', 'facet.mjs'), ...args], { cwd: CWD, encoding: 'utf-8', env: process.env });
@@ -1201,9 +1209,50 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             say({ kind: 'question', item, step: stepId, text: opt('question').trim(), by: opt('by'), was: step.question ?? undefined });
             console.log(describe(upcoming(item)));
         },
+        /**
+         * flow back [step] --reason "…" [--cause C] [--by NAME] [--item ID]: a defect found after the step — by the gates, a check or
+         * a person's full run — sends the item back to it (build when not named) in turn, with nothing forced. Needs what found it:
+         * gates that ended BLOCKED, a check that fails now, or a person by name. It is a rework: recorded as one, with its cause.
+         */
+        back() {
+            const item = theItem();
+            const state = itemState(events(), item);
+            if (!state) fail(`flow back: ${item} is not opened`);
+            if (state.closed) fail(`flow back: ${item} is closed — a defect found now is a fix of its own: facet flow open <id> --fix`);
+            const to = positional[1] ?? 'build';
+            const step = state.steps.find((s) => s.id === to);
+            if (!step || !step.agent || step.verdict || step.bookkeeping) fail(`flow back: "${to}" is not a step an agent reworks (${state.steps.filter((s) => s.agent && !s.verdict && !s.bookkeeping).map((s) => s.id).join(', ')})`);
+            if (step.status !== 'done') fail(`flow back: ${to} is ${step.status}, not done — the item is already there`);
+            const running = state.steps.find((s) => s.status === 'running');
+            if (running) fail(`flow back: ${running.id} is running — end it first (facet flow end ${running.id} --item ${item} --status BLOCKED --question "what it found")`);
+            if (!opt('reason')?.trim()) fail('flow back: --reason "…" — what was found, for the agent that corrects it');
+            const cause = opt('cause', 'regression');
+            if (!MODES.includes(cause)) fail(`flow back: unknown cause "${cause}" (one of: ${MODES.join(', ')})`);
+            const by = opt('by');
+            if (by && new Set([...flowDef.steps, ...state.steps].map((s) => s.agent).filter(Boolean)).has(by)) fail('flow back: --by names the person who sends it back — not an agent');
+            // what found it, since the step last ended: an agent does not send work back on its word alone
+            const mine = ofItem(events(), item);
+            const since = mine.map((e, i) => [e, i]).filter(([e]) => e.kind === 'step.end' && e.step === to && e.status === 'DONE').at(-1)?.[1] ?? 0;
+            const later = mine.slice(since + 1);
+            const latest = new Map(later.filter((e) => e.kind === 'evidence' && !['handoff', 'gates', 'red'].includes(e.name)).map((e) => [e.name, e]));
+            const grounds = [
+                ...state.steps.filter((s) => s.gates && s.status === 'blocked').map((s) => `${s.id} BLOCKED`),
+                ...[...latest.values()].filter((e) => e.ok === false).map((e) => `${e.name} fails${e.imported?.by ? ` (run by ${e.imported.by})` : ''}`),
+            ];
+            if (!grounds.length && !by) fail(`flow back: nothing recorded since ${to} ended shows a defect — no gate BLOCKED, no check failing. Run the check that shows it (facet check <name> --item ${item}), or a person sends it back: --by NAME`);
+            const max = flowDef.rework?.max ?? 2;
+            if (state.cycles >= max && !by) fail(`flow back: ${item} was sent back ${state.cycles} time(s) already, the limit is ${max} — a person decides: facet flow back ${to} --item ${item} --reason "…" --by NAME`);
+            say({ kind: 'verdict', item, verdict: 'REWORK', fixes: [{ agent: step.agent, mode: cause, note: opt('reason').trim() }], scores: {}, by, returned: { to, grounds: grounds.length ? grounds : undefined, reason: opt('reason').trim() } });
+            console.log(`${item}: back to ${to} (${step.agent}) — ${[...grounds, by ? `sent by ${by}` : null].filter(Boolean).join('; ')}: ${opt('reason').trim()}\n\n${describe(upcoming(item))}`);
+        },
+        /** flow answer <step> [--text "…"] [--redo]: the person has answered; the step runs again. --redo: the answer is for the helper that asked, not for the step it helps. */
         answer() {
             const item = theItem();
-            say({ kind: 'answer', item, step: positional[1], text: opt('text') });
+            if (flag('redo')) {
+                const s = itemState(events(), item)?.steps.find((x) => x.id === positional[1]);
+                if (!s?.assisted || !s.blockedFor || !['needs-user', 'blocked'].includes(s.status)) fail(`flow answer --redo: ${positional[1]} is not waiting on a helper's question`);
+            }
+            say({ kind: 'answer', item, step: positional[1], text: opt('text'), redo: flag('redo') || undefined });
             console.log(describe(upcoming(item)));
         },
         close() {
@@ -1733,7 +1782,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fail(`owner run: the sources changed while ${a.check} ran (${moved.slice(0, 5).join(', ')}${moved.length > 5 ? ` and ${moved.length - 5} more` : ''}) — the log is not of one state, nothing is recorded; the log stays in ${path.relative(CWD, file)}. Run it again with nothing else changing the files`, 1);
             }
             recordPersonRun(item, a.check, { by: opt('by'), file, exit, note: `owner action ${id}`, read: after });
-            if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Fix it and run again, or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
+            if (exit !== 0) fail(`owner run: ${a.check} exit ${exit} — recorded; ${id} is not marked done. Send it back: facet flow back build --item ${item} --reason "…"; or, if you decide it is done anyway: facet flow did ${id} --item ${item} --by NAME --note "why"`, 1);
             // a mark, as flow did records: what the person changed for the action is theirs, not the next step's
             say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0`, mark: markNow(CWD, events()) ?? undefined });
             console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
@@ -2193,6 +2242,9 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 const file = kind === 'definition' ? agentDirs.map((d) => path.join(d, `${name}.md`)).find((f) => fs.existsSync(f))
                     : kind === 'rules' ? path.resolve(CWD, rendered, `${name}.md`)
                     : kind === 'proof' ? path.join(work, name, 'proof.md') : null;
+                // a proof left from an earlier round is not this run's verdict
+                const judgedAt = kind === 'proof' ? itemState(events(), name)?.steps.find((x) => x.verdict)?.startedAt : null;
+                if (judgedAt && file && fs.existsSync(file) && fs.statSync(file).mtimeMs < Date.parse(judgedAt) - 2000) return '';
                 return file && fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
             };
             const readAny = (key) => {

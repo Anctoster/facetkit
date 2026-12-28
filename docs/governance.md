@@ -346,6 +346,21 @@ Some actions are the person's by design — writing a baseline, raising a limit,
 
 An action that is a run of a registered check names it — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept" }` — and is asked as `facet owner run full-run --item <id> --by <name>`. That runs the check in the person's terminal with no agent budget and no time limit: the output is shown and kept in the item's logs, the exit code is recorded as evidence the person declared (as `facet evidence import` would), and the action is done when the run passes. A failing run is recorded and the action stays open. The state of the sources is read from disk before and after the run, every file hashed again: when it differs, nothing is recorded and the changed files are named — the log is not of one state. A change made and undone during the run cannot be seen. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
 
+## Back to build (0.9)
+
+A defect is often found after the build: by a gate, by a check, by the person's full run. `facet flow back [step] --reason "…"` sends the item back to that step (`build` when not named), in turn and with nothing forced:
+
+- Something must show the defect: gates that ended BLOCKED, or a check that failed after the step ended and has not passed since. Without either, only a person sends work back, with `--by NAME`. An agent's name is refused.
+- It is recorded as a rework (`verdict: REWORK`, with `returned`: the step, the grounds, the reason) and counts as one: the item did not pass at first. Its cause is `regression` unless `--cause` names another.
+- The step runs in REWORK mode. The gates and the proof run again, and so do green and the commit when they were already done. An owner action that is a run of a check is asked again, because it was of the product as it was.
+- After `rework.max` returns (2) a person decides, with `--by`.
+
+A `proof.md` left from an earlier round is not taken for the verdict of a new one.
+
+When a helper asks the person a question while it helps a blocked step, `facet flow answer <step> --redo --text "…"` gives the answer to the helper. Without `--redo` the blocked step itself runs again.
+
+A stronger model is called after repeated failure (`escalateAfter`). A run that ended with a question, waiting for another agent, or with nothing refused but the form of its handoff does not count as a failure.
+
 ## A fix: the short route (0.9)
 
 A defect with a known complaint does not need a map, a design, a specification review, a mutation agent and an inspector. In December's field report five such fixes cost more than ten features: most of the time went to steps and stops, not to the change.

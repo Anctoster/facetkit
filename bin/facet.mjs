@@ -16,7 +16,7 @@
 //   facet ci-verify [--min-level L2] [--post-pr]     one CI run against a change (the GitHub Action)
 //   facet trace --spec a.md --tests dir,file [--plan] specification clauses ↔ tests that claim them
 //   facet render --dir DIR [--check]                 every role/phase loadout as a file (for agents without a shell)
-//   facet flow open|next|start|end|verdict|ask|answer|close|status|resume    orchestration from the journal
+//   facet flow open|next|start|end|verdict|back|ask|answer|close|status|resume    orchestration from the journal
 //   facet note "done …; next …"                      a checkpoint in the running step
 //   facet mem add|recall|list|retire                 memory tied to territory, anchored and earned
 //   facet cost import TRANSCRIPT… | report           where the tokens went
@@ -78,7 +78,7 @@ const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
 const own = split < 0 ? argv : argv.slice(0, split);
 const rest = split < 0 ? [] : argv.slice(split + 1);
-const [command, ...positional] = own.filter((a, i) => !a.startsWith('--') && !(own[i - 1]?.startsWith('--') && !['--json', '--verbose', '--plan', '--check', '--force', '--record', '--snapshot', '--no-atlas', '--no-history', '--neighbours', '--minimal', '--claude', '--rerun', '--no-sign', '--accept', '--provisional', '--all', '--post-pr', '--github'].includes(own[i - 1])));
+const [command, ...positional] = own.filter((a, i) => !a.startsWith('--') && !(own[i - 1]?.startsWith('--') && !['--json', '--verbose', '--plan', '--check', '--force', '--record', '--snapshot', '--no-atlas', '--no-history', '--neighbours', '--minimal', '--claude', '--rerun', '--redo', '--no-sign', '--accept', '--provisional', '--all', '--post-pr', '--github'].includes(own[i - 1])));
 const flag = (name) => own.includes(`--${name}`);
 const opt = (name, fallback) => (own.includes(`--${name}`) ? own[own.indexOf(`--${name}`) + 1] : fallback);
 const opts = (name) => own.flatMap((a, i) => (a === `--${name}` ? [own[i + 1]] : []));
