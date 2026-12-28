@@ -346,6 +346,18 @@ Some actions are the person's by design — writing a baseline, raising a limit,
 
 An action that is a run of a registered check names it — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept" }` — and is asked as `facet owner run full-run --item <id> --by <name>`. That runs the check in the person's terminal with no agent budget and no time limit: the output is shown and kept in the item's logs, the exit code is recorded as evidence the person declared (as `facet evidence import` would), and the action is done when the run passes. A failing run is recorded and the action stays open. The state of the sources is read from disk before and after the run, every file hashed again: when it differs, nothing is recorded and the changed files are named — the log is not of one state. A change made and undone during the run cannot be seen. A question for the person is taken word for word from the `## Question` section of the agent's handoff; the coordinator's retelling is kept beside it. A helper called to unblock a step that cannot finish either hands its question up: the helped step waits for the person instead of being restarted.
 
+### One long run for several fixes
+
+A full run of half an hour costs a small fix more than the fix. `"fixes": 3` on such an action — `{ "id": "full-run", "before": "proof", "do": "the full acceptance run", "check": "accept", "fixes": 3 }` — shares it: a fix (`flow open --fix`) is not asked for it and closes owing it, and the third fix is asked for it, for all three together. Features are asked every time, as before.
+
+- **What is owed is said, not forgotten:** at every close, in `flow status` with nothing open, and in `facet owner owed`. `facet owner owed --check` exits 1 while anything is owed: put it before whatever publishes.
+- **Sooner than the third fix:** `facet owner run full-run --batch --by <name>`, with no item open and everything committed. The run is tied to the state and the commit, and covers the fixes whose commit is in that tree. A fix that was squashed or rebased in is named by a person (`--covers <item>`) and recorded as declared.
+- **Any passing run covers:** a feature's full run on a tree that holds the fixes clears them too. A failing one clears nothing; `facet pilot report` counts shared runs passed, failed and still owed (`sharedRuns`).
+- **The level stays honest:** a fix closed without the check is L1, and a later shared run does not raise it. With `govern.required` 2 or more nothing is shared: every fix is asked.
+- **A fix that grows out of its limits** (lines, files, risk, a visual zone) is asked for the run itself, with its inspector.
+
+Until the run is done, a regression can sit in up to N fixes, and it takes longer to say which one brought it. That is the price of the time saved.
+
 ## Planned files (0.9)
 
 A design lists every file the item creates or changes, with the agent that writes it:

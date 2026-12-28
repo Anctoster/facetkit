@@ -60,6 +60,7 @@ import { agentSurface } from '../lib/surface.mjs';
 import { kindOf, readSarif, requiredScanRules, scanExceptions } from '../lib/sarif.mjs';
 import { condition, credit, loadMemory, recall, remember, renderRecall, retire, utility } from '../lib/memory.mjs';
 import { anomalies, timeline } from '../lib/observe.mjs';
+import { owedRuns, renderOwed, sharedActions, splitActions } from '../lib/owed.mjs';
 import { beliefs, hindsight, proposals, renderBeliefs, reviewChanges, signals } from '../lib/retro.mjs';
 import { plan, renderPlan, sessionPlan } from '../lib/schedule.mjs';
 import { readLedger, run } from '../lib/thrift.mjs';
@@ -314,6 +315,76 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         fs.copyFileSync(file, kept);
         say({ kind: 'evidence', item, name, ok: exit === 0, value: `exit ${exit} (run by ${by})`, receipt: cmdOf ? { cmd: sha256(cmdOf, 16), exit, log: sha256(text, 16) } : undefined, imported: { by, state: read.state, kit: kitVersion() ?? undefined, commit: head ?? undefined, uncommitted: dirty ?? undefined, wrote, before, note, log: path.relative(CWD, kept) }, ...bound(item, name), isolation: `declared:${by}` });
         console.log(`${exit === 0 ? '✓' : '✗'} ${name} (exit ${exit}, run by ${by} on state ${read.state.slice(0, 12)}${head ? `, commit ${head.slice(0, 10)}${dirty ? ' with uncommitted changes' : ''}` : ''}) — recorded as declared by a person, not as an independent witness; the log is kept in ${path.relative(CWD, kept)}`);
+        if (exit === 0) coverOwed(name, { item, by });
+    };
+    /** A command run in the person's terminal: its output shown and written to `file`; resolves to the exit code. */
+    const runForPerson = async (cmd, env, file) => {
+        const log = fs.createWriteStream(file);
+        const exit = await new Promise((resolve) => {
+            const p = spawn(cmd, { cwd: CWD, env, shell: true });
+            p.stdout.on('data', (d) => { process.stdout.write(d); log.write(d); });
+            p.stderr.on('data', (d) => { process.stderr.write(d); log.write(d); });
+            p.on('error', (e) => { log.write(`\n${e.message}\n`); resolve(127); });
+            p.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+        });
+        await new Promise((resolve) => log.end(resolve));
+        return exit;
+    };
+    /** One run of an owner action's check for the closed fixes that owe it: outside any item, on a committed tree, tied to its state. */
+    const ownerBatch = async (id) => {
+        const a = (project.owner ?? []).find((x) => x?.id === id);
+        if (!a || !sharedActions([a]).length) fail(`owner run --batch: "${id}" is no owner action shared by fixes — give it a "check" and "fixes": N in facet.json "owner"`);
+        personRunAllowed(a.check, opt('by'));
+        const cmd = commandOf(a.check);
+        if (!cmd) fail(`owner run --batch: ${a.check} is not a command check`);
+        if (/\{item\}/i.test(cmd)) fail(`owner run --batch: ${a.check} runs for one item ({item} in its command) — it cannot stand for several`);
+        const owed = owedRuns(events(), { check: a.check });
+        if (!owed.length) fail(`owner run --batch: no closed fix owes ${a.check} — nothing to cover`);
+        const named = list(opt('covers') ?? '');
+        const wrong = named.filter((x) => !owed.some((o) => o.item === x));
+        if (wrong.length) fail(`owner run --batch: --covers ${wrong.join(', ')}: owes no ${a.check}`);
+        // what is published is what is committed: a run on uncommitted sources would vouch for something else
+        // (git asked with the project's own line-ending setting: with it switched off, a file checked out on Windows reads as changed)
+        const dirty = (spawnSync('git', ['status', '--porcelain', '-z', '--no-renames'], { cwd: CWD, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '').split('\0').filter(Boolean).map((l) => l.slice(3)).filter(notKit);
+        if (dirty.length) fail(`owner run --batch: uncommitted changes (${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''}) — commit or put them aside first: the run stands for committed fixes`);
+        const missing = owed.filter((o) => inHead(o.commit) === false && !named.includes(o.item));
+        if (missing.length) console.log(`not in this tree, so not covered by this run: ${missing.map((o) => `${o.item} (${String(o.commit).slice(0, 10)})`).join(', ')} — if one is here under another commit (squashed, rebased): --covers ${missing[0].item}`);
+        if (missing.length === owed.length) fail('owner run --batch: no fix that owes the run is in this tree — nothing to cover');
+        const before = stateRead();
+        const file = path.join(work, 'batch', `${id}-${Date.now()}.log`);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        console.log(`owner run: ${id} = ${a.check}: ${cmd}\n  (once for ${owed.filter((o) => !missing.includes(o)).map((o) => o.item).join(', ')}; the output goes here and to ${path.relative(CWD, file)})`);
+        const exit = await runForPerson(cmd, commandEnv(), file);
+        const after = stateRead();
+        const wrote = [...new Set([...before.hashes.keys(), ...after.hashes.keys()])].filter((f) => before.hashes.get(f) !== after.hashes.get(f)).sort();
+        const foreign = wrote.filter((f) => !isOutputOf(a.check, f));
+        if (foreign.length || (wrote.length && exit !== 0)) fail(`owner run --batch: ${foreign.length ? `the sources changed while ${a.check} ran (${foreign.slice(0, 5).join(', ')})` : `${a.check} exit ${exit}, and it rewrote its own output (${wrote.join(', ')})`} — nothing is recorded; the log stays in ${path.relative(CWD, file)}`, 1);
+        const run = { action: id, exit, state: before.state, commit: spawnSync('git', ['rev-parse', 'HEAD'], { cwd: CWD, encoding: 'utf-8' }).stdout?.trim() || undefined, kit: kitVersion() ?? undefined, cmd: sha256(cmd, 16), log: sha256(fs.readFileSync(file), 16), wrote: wrote.length ? wrote : undefined, isolation: `declared:${opt('by')}` };
+        if (exit !== 0) {
+            say({ kind: 'owner.failed', check: a.check, by: opt('by'), owed: owed.map((o) => o.item), ...run });
+            fail(`owner run --batch: ${a.check} exit ${exit} — recorded; the fixes still owe it. A defect it shows belongs to the fix that caused it, not to a new item without a past: open a fix for it, and when it is committed: facet retro hindsight --fix <commit> --record`, 1);
+        }
+        coverOwed(a.check, { by: opt('by'), named, run });
+        if (wrote.length) console.log(`${a.check} wrote its own output (${wrote.join(', ')}): commit it — it is part of what these fixes leave`);
+        const left = owedRuns(events());
+        console.log(left.length ? owedNote(left) : 'nothing is owed any more');
+    };
+    const owedNote = (owed) => `owed to closed fixes, before anything is published:\n${renderOwed(owed)}\n${[...new Set(owed.map((o) => o.action))].map((a) => `run once for all of them, with no item open: facet owner run ${a} --batch --by ${personName()}`).join('\n')}`;
+    /** Is this commit in what is checked out now? (null: it cannot be told — no commit was recorded) */
+    const inHead = (commit) => (commit ? spawnSync('git', ['merge-base', '--is-ancestor', String(commit), 'HEAD'], { cwd: CWD, stdio: 'ignore' }).status === 0 : null);
+    /**
+     * A passing run of a check covers the closed fixes that owe it and whose commit is in this tree (lib/owed.mjs). `named`:
+     * fixes a person says are in it under another commit (squashed, rebased) — recorded as declared.
+     */
+    const coverOwed = (name, { item, by, named = [], run } = {}) => {
+        const owed = owedRuns(events(), { check: name }).filter((o) => o.item !== item);
+        const covers = owed.filter((o) => inHead(o.commit) !== false || named.includes(o.item)).map((o) => o.item);
+        const declared = owed.filter((o) => inHead(o.commit) !== true && covers.includes(o.item)).map((o) => o.item);
+        if (covers.length) {
+            say({ kind: 'owner.covered', item, check: name, covers, declared: declared.length ? declared : undefined, by, ...run });
+            console.log(`${name}: this run also covers ${covers.join(', ')} — owed no more`);
+        }
+        return { covers, left: owed.filter((o) => !covers.includes(o.item)) };
     };
     const BUILTIN_EVIDENCE = ['scan', 'trace', 'accept', 'mutate', 'neighbours', 'handoff', 'owners', 'fitness'];
     /** H1, H2, H4 and H9 for one step that is ending DONE (plan 2.10). */
@@ -593,6 +664,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         for (const [f, h] of produced) if ((hashesNow().get(f) ?? 'absent') === h && isOutputOf(name, f)) out.set(f, ev.outputs[f]);
         return out;
     };
+    /** The checks run in an item without being named: not those a fix leaves for one run shared with others — and that is said. */
+    const notDeferred = (state, names) => {
+        const waits = new Set((state?.deferred ?? []).map((a) => a.check));
+        for (const n of names.filter((x) => waits.has(x))) console.log(`– ${n}: not run in this fix — owed, one run for several fixes (facet owner owed)`);
+        return names.filter((n) => !waits.has(n));
+    };
     const evidenceNames = (item) => [...new Set([...checkNames(), ...events().filter((e) => e.kind === 'evidence' && e.item === item).map((e) => e.name)])];
     const digestsFor = (item) => {
         const sc = scopesFor(evidenceNames(item), item);
@@ -682,6 +759,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         lastLoad = loadOf; // red: the check failed, and not by running out of time
         say({ kind: 'evidence', item, name: as, ok: recorded, value, receipt, ...(as === name ? bound(item, name) : {}), ...extra });
         console.log(`${(as === name ? ok : recorded) ? '✓' : '✗'} ${as}${as !== name ? ` = ${name}` : ''}${value !== undefined ? ` (${value})` : ''}`);
+        if (as === name && ok && exit === 0) coverOwed(name, { item });
         return { ok: !!ok, recorded, value, exit, load: cmd ? lastLoad : null };
     };
     /**
@@ -1011,11 +1089,17 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const withheld = drawWithholding(item, steps);
             // what only the person can do in this item, declared by the project (facet.json "owner"): said now, asked when due (field report 26)
             const onRoute = new Set([...steps.map((s) => s.id), 'close']);
-            const ownerActions = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why, check: typeof a.check === 'string' ? a.check : undefined }));
-            say({ kind: 'item.open', item, owner: ownerActions.length ? ownerActions : undefined, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, risk: known.risk ?? undefined, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
+            const declared = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why, check: typeof a.check === 'string' ? a.check : undefined, fixes: a.fixes }));
+            for (const a of declared) if (a.fixes !== undefined && !sharedActions([a]).length) fail(`flow open: owner action "${a.id}": "fixes" is a whole number of at least 2, of an action that names a "check"`);
+            // one run for several fixes ("fixes": N): not where the project requires every check of every item (level 2 and up)
+            const { now: due, deferred } = splitActions(declared, events(), { fix: fixMode && Number(govern.required ?? 1) < 2 });
+            const covering = due.filter((a) => a.covers?.length);
+            const ownerActions = due.map(({ fixes, covers, ...a }) => a);
+            const waits = deferred.map(({ fixes, ...a }) => a);
+            say({ kind: 'item.open', item, owner: ownerActions.length ? ownerActions : undefined, deferred: waits.length ? waits : undefined, mode: fixMode ? 'fix' : undefined, forced: (fixMode && flag('force')) || undefined, tier: opt('tier', known.tier ?? 'normal'), version: known.version, class: known.class, difficulty: known.difficulty, risk: known.risk ?? undefined, steps, rerun: flowDef.rework?.rerun ?? [], base, withheld: withheld ?? undefined });
             if (withheld) console.log(`this item goes without ${withheld.ref} (seeded draw, p=${withheld.p}); its backstop is enforced by the policy — nothing is announced to the agents`);
             const yours = [...ownerActions.map((a) => `before ${a.before}: ${a.do}`), ...steps.filter((s) => s.manual).map((s) => `${s.id}: ${s.manual}`)];
-            console.log(`${item} opened with ${steps.length} steps: ${steps.map((s) => s.id).join(' → ')}${yours.length ? `\nwhat this item will need from you, asked when due:\n${yours.map((y) => `  · ${y}`).join('\n')}` : ''}\n\n${describe(upcoming(item))}`);
+            console.log(`${item} opened with ${steps.length} steps: ${steps.map((s) => s.id).join(' → ')}${yours.length ? `\nwhat this item will need from you, asked when due:\n${yours.map((y) => `  · ${y}`).join('\n')}` : ''}${covering.map((a) => `\n${a.id} is due in this fix, for ${[...a.covers, item].join(', ')} together`).join('')}${deferred.map((a) => `\n${a.id} (${a.check}) is not asked in this fix: one run for up to ${a.fixes} fixes. It stays owed until it is done — facet owner owed`).join('')}\n\n${describe(upcoming(item))}`);
         },
         next() {
             const item = theItem(false);
@@ -1294,7 +1378,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fixes.push({ agent: 'red-first-specifier', mode: 'spec-gap' });
             } else if (!(await runCheck(item, red.check)).ok) fixes.push({ agent: 'slice-builder', mode: 'false-green' });
             // the project's own checks, as registered (facet.json fix.checks narrows them)
-            for (const name of (project.fix?.checks ?? checkNames()).filter((n) => n !== red?.check)) if (!(await settledCheck(item, name)).ok && !fixes.some((f) => f.agent === 'slice-builder')) fixes.push({ agent: 'slice-builder', mode: 'regression' });
+            for (const name of notDeferred(state, project.fix?.checks ?? checkNames()).filter((n) => n !== red?.check)) if (!(await settledCheck(item, name)).ok && !fixes.some((f) => f.agent === 'slice-builder')) fixes.push({ agent: 'slice-builder', mode: 'regression' });
             say({ kind: 'step.end', item, step: step.id, agent: 'facet', status: 'DONE' });
             const verdict = fixes.length ? 'REWORK' : 'PASS';
             say({ kind: 'verdict', item, verdict, fixes, scores: {}, by: 'facet' });
@@ -1431,6 +1515,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 fs.writeFileSync(path.join(dir, `${item}.json`), `${JSON.stringify(attest(events(), item, { policy: policy(), checks: checkNames(), project: projectFacts() }), null, 2)}\n`);
             }
             console.log(`${item} closed at ${verdictOnItem.label}${g.waived.length ? ` with ${g.waived.length} waiver(s)` : ''}${settled ? ` · ${settled} recalled memories settled${retired.length ? `, retired: ${retired.join(', ')}` : ''}` : ''}`);
+            const owed = owedRuns(events());
+            if (owed.length) console.log(owedNote(owed));
         },
         yield() {
             const item = theItem();
@@ -1439,7 +1525,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         },
         status() {
             const item = theItem(false);
-            if (!item) return void console.log(`no open item${me ? ` held by ${me}` : ''} · ${openItems(events()).length} open in all · ${closedItems(events()).length} closed`);
+            if (!item) return void console.log(`no open item${me ? ` held by ${me}` : ''} · ${openItems(events()).length} open in all · ${closedItems(events()).length} closed${owedRuns(events()).length ? `\n${owedNote(owedRuns(events()))}` : ''}`);
             const state = itemState(events(), item);
             // an id that was never opened is said as such, not a TypeError (field report, December)
             if (!state) fail(`${item} is not opened: facet flow open ${item}${openItems(events()).length ? ` (open: ${openItems(events()).join(', ')})` : ''}`, 2);
@@ -1733,12 +1819,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         /** check [NAME…] [--item ID] [--stale]: run the project's checks and record each as evidence — the names given, else every configured check; --stale only what changed sources touch. */
         async check() {
             const item = theItem();
-            let wanted = positional.length ? positional : checkNames();
+            const fixState = itemState(events(), item);
+            let wanted = positional.length ? positional : flag('stale') ? checkNames() : notDeferred(fixState, checkNames());
             if (flag('stale')) {
                 // only what the changes since the last run actually touch
                 const d = decay(events(), item, { hashes: hashesNow(), scopes: scopesFor(evidenceNames(item), item), snapshotOf: (src) => readJson(snapshotFile(item, src), null) });
                 const have = new Set(d.rows.filter((r) => r.state === 'fresh' && r.ok).map((r) => r.name));
-                wanted = checkNames().filter((n) => !have.has(n));
+                wanted = notDeferred(fixState, checkNames().filter((n) => !have.has(n)));
                 if (!wanted.length) return void console.log('check: every check still stands for these sources — nothing to run');
                 console.log(`check: running only what changed sources touch: ${wanted.join(', ')}`);
             }
@@ -1886,10 +1973,21 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (govern.source === 'off') fail('state: govern.source is "off"');
             console.log(stateRead().state);
         },
-        /** owner run <id> --item ID --by NAME: an owner action that is a registered check (its "check" in facet.json "owner"), run here in the person's terminal — the output shown and kept, the exit code recorded as the person's evidence, the action done when it passes. */
+        /**
+         * owner run <id> --item ID --by NAME: an owner action that is a registered check (its "check" in facet.json "owner"), run here in the person's terminal — the output shown and kept, the exit code recorded as the person's evidence, the action done when it passes.
+         * owner run <id> --batch --by NAME [--covers ITEM,…]: the same run once for the closed fixes that owe it ("fixes": N), outside any item, on a committed tree.
+         * owner owed [--check] [--json]: the runs closed fixes still owe; --check: exit 1 while there are any (for a publishing script).
+         */
         async owner() {
             const [sub, id] = positional;
-            if (sub !== 'run' || !id) fail('owner: facet owner run <action id> --item ID --by NAME — an owner action that names a check');
+            if (sub === 'owed') {
+                const owed = owedRuns(events());
+                console.log(flag('json') ? JSON.stringify(owed, null, 2) : owed.length ? owedNote(owed) : 'nothing is owed: every closed fix is covered by the runs it left for later');
+                if (owed.length && flag('check')) process.exitCode = 1;
+                return;
+            }
+            if (sub !== 'run' || !id) fail('owner: facet owner run <action id> --item ID --by NAME — an owner action that names a check · facet owner run <id> --batch --by NAME · facet owner owed');
+            if (flag('batch')) return ownerBatch(id);
             const item = theItem();
             const a = itemState(events(), item)?.owner.find((x) => x.id === id);
             if (!a) fail(`owner run: no action "${id}" of the person in ${item} (${itemState(events(), item)?.owner.map((x) => x.id).join(', ') || 'none declared'})`);
@@ -1902,16 +2000,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!cmd) fail(`owner run: ${a.check} is not a command check — run it yourself and import it: facet evidence import ${a.check} --item ${item} --log FILE --exit N --by NAME`);
             const file = path.join(work, item, 'logs', `owner-${id}-${Date.now()}.log`);
             fs.mkdirSync(path.dirname(file), { recursive: true });
-            const log = fs.createWriteStream(file);
             console.log(`owner run: ${id} = ${a.check}: ${cmd}\n  (the output goes here and to ${path.relative(CWD, file)})`);
-            const exit = await new Promise((resolve) => {
-                const p = spawn(withItem(cmd, item), { cwd: CWD, env: itemEnv(item, commandEnv()), shell: true });
-                p.stdout.on('data', (d) => { process.stdout.write(d); log.write(d); });
-                p.stderr.on('data', (d) => { process.stderr.write(d); log.write(d); });
-                p.on('error', (e) => { log.write(`\n${e.message}\n`); resolve(127); });
-                p.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
-            });
-            await new Promise((resolve) => log.end(resolve));
+            const exit = await runForPerson(withItem(cmd, item), itemEnv(item, commandEnv()), file);
             const after = stateRead();
             let wrote;
             if (after.state !== before.state) {
