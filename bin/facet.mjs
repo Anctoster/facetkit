@@ -40,7 +40,7 @@
 //   facet criteria check|approve|list [--brief FILE]          numbered acceptance criteria, approved once
 //   facet origin --criterion A3 --from return|human|defect    the step a finding came from, measured where it can be
 //   facet echo check STEP                                     did the agent understand the brief, before it starts
-//   facet state · owners · owner run <id> · experiment · benchmark · journal repair
+//   facet state · owners · owner run <id> · owner owed · experiment · benchmark · journal repair
 //   facet init [--minimal] [--claude] · facet demo · facet hypotheses [--write FILE]
 //   facet explain --for dev|lead|client|auditor [--lang en|pl|ru] [--html FILE] · facet fitness [--accept] · facet handoff check STEP
 //   facet qa plan|bug|charter|readiness · facet decide new|check|list
@@ -78,7 +78,7 @@ const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
 const own = split < 0 ? argv : argv.slice(0, split);
 const rest = split < 0 ? [] : argv.slice(split + 1);
-const [command, ...positional] = own.filter((a, i) => !a.startsWith('--') && !(own[i - 1]?.startsWith('--') && !['--json', '--verbose', '--plan', '--check', '--force', '--record', '--snapshot', '--no-atlas', '--no-history', '--neighbours', '--minimal', '--claude', '--rerun', '--redo', '--no-sign', '--accept', '--provisional', '--all', '--post-pr', '--github'].includes(own[i - 1])));
+const [command, ...positional] = own.filter((a, i) => !a.startsWith('--') && !(own[i - 1]?.startsWith('--') && !['--json', '--verbose', '--plan', '--check', '--force', '--record', '--snapshot', '--no-atlas', '--no-history', '--neighbours', '--minimal', '--claude', '--rerun', '--redo', '--no-sign', '--accept', '--provisional', '--all', '--post-pr', '--github', '--batch'].includes(own[i - 1])));
 const flag = (name) => own.includes(`--${name}`);
 const opt = (name, fallback) => (own.includes(`--${name}`) ? own[own.indexOf(`--${name}`) + 1] : fallback);
 const opts = (name) => own.flatMap((a, i) => (a === `--${name}` ? [own[i + 1]] : []));
