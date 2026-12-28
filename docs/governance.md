@@ -387,6 +387,11 @@ facet flow judge --item P12                # after the build: no agent
 
 The route is red → build → (a gate the plan locks) → proof → commit. The proof is reached by the tool: it re-runs the red check, which must pass now, and the project's checks (`fix.checks` narrows them); a failure sends the item back to the agent whose part failed. The judge is not one of the producers, so the verdict is independent; it is a rerun on the same machine — `facet proof witness` in CI adds another. A criterion only a person can judge (`[user]`, `[look]`) is asked once, before any long check runs: `facet approve criterion:<id> --by <name>`.
 
+A red that never fails has an outcome of its own. `facet red` allows two passing runs (`fix.redMisses`, 0 for no limit): the first scenario and one corrected. After that it exits 3, and red is not DONE without a check seen failing. `facet flow end red --outcome not-reproduced` records the finding; it is refused when no run of a check is on record, or when one was seen failing. Then the person decides, once:
+
+- `facet flow answer red --text "…"` — it does happen, with more to go on: red looks again, with its runs counted anew;
+- `facet flow close --outcome not-reproduced --by NAME` — the item is set aside. It is not a closed item: nothing was fixed, so it counts in no level, no first pass and no release condition. `facet pilot report` says how many there were and what they cost, `facet plan` leaves them out, and `facet flow open <id> --fix --brief <file>` takes one up again.
+
 A fix is measured, not trusted: once the build has started, more than `fix.maxLines` changed lines (60), more than `fix.maxFiles` files (5), a high-risk plan of the changed files, or a file in `fix.visual` (globs of the screens a person has to look at) brings back what a fix goes without — the probe before the verdict and the inspector as the judge. The change is a `route.adapt` with its reason; nothing done is thrown away.
 
 ## What the agents noticed (0.8)
