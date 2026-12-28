@@ -311,6 +311,8 @@ facet evidence import accept --log ~/full.log --exit 0 --by ann --state <the has
 
 The run is tied to the content it was made on, not to a commit: the commit step comes after the proof, so the tree is usually uncommitted. `facet state` hashes every file facet tracks for evidence (not the journal, the kit's folders or what git ignores) and the project's declaration. The import reads the state again itself and refuses when it is not the one given — a log kept inside the project is part of the state, so keep it outside or under `.work/`. It is refused for an agent's name too. It is recorded with the receipt of the registered command, the hash of the log (kept in the item's folder), the state, and the commit with whether the tree had uncommitted changes (provenance, not a condition), as isolation `declared:<name>` — a person's statement, not an independent witness. Freshness afterwards is as for any evidence: by the content of the files the check covers.
 
+A check marked `"long": true` that a person ran, passing, on exactly this state — the same `facet state`, the same command and the same kit — is not run again by `facet check`, the inspector's included. Its result is recorded once more as **reused**: `reused: { from, by, state }` points at the person's run, and the isolation stays `declared:<name>`. So it raises no level and stands in for no independent run a policy requires. `facet check <name> --rerun` runs it anyway.
+
 ## Surface (0.9)
 
 The kit grew a command or a rule each time something went wrong; `facet surface` shows what a project actually uses of it, and what each agent reads on every call.
