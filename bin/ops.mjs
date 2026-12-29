@@ -1550,7 +1550,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (!Number.isInteger(asked) || asked < 0 || asked > 4) fail('flow close: --level is a whole number from 0 to 4');
             if (opt('level') !== undefined && asked < floor) fail(`flow close: --level ${asked} is below what the project requires (L${floor}) — it can only ask for more. To accept a rule that is not met: facet waive <rule> --item ${item} --reason "…" --by <name>`);
             const g = gate(verdictOnItem, { required: Math.max(asked, floor) });
-            if (!g.allow) fail(`${renderEvaluation(verdictOnItem, g)}\n\nflow close: the policy is not met. Fix what is listed, or let a person take the decision on record:\n  facet waive <rule> --item ${item} --reason "…" --by <name>`);
+            if (!g.allow) fail(`${renderEvaluation(verdictOnItem, g)}\n${more.length ? `\nmore than a fix, so it closes at the level of any item (L${needs}): ${more.join('; ')}\n` : ''}\n\nflow close: the policy is not met. Fix what is listed, or let a person take the decision on record:\n  facet waive <rule> --item ${item} --reason "…" --by <name>`);
+            // at the lower level of a fix the policy does not ask for fresh checks (they are L2): what it closes on is said here —
+            // every check but the one it leaves for later passed on this content; a baseline a check writes is not content of the fix
+            if (needs < Number(govern.required ?? 1)) {
+                const late = changedSinceChecks(item);
+                if (late.length) fail(`flow close: ${late.map((l) => `${l.name} ${l.why}`).join('; ')} — run what the change touches, then close: facet check --stale --item ${item}`);
+            }
             const ev = events();
             const blamed = new Set(ofItem(ev, item).filter((e) => e.kind === 'verdict').flatMap((v) => (v.fixes ?? []).map((f) => f.agent)));
             let settled = 0;
