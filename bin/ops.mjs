@@ -33,7 +33,7 @@ import { addTrust, keysDir, newKey, saveKey, trustFile } from '../lib/sign.mjs';
 import { closeCharter, chartersDir, confirmByHand, loadBug, loadBugs, newBug, newCharter, nextStatus, OPEN as OPEN_BUGS, readiness, renderReadiness, renderRiskMap, riskMap, runRepro, saveBug, SEVERITIES, testsNaming } from '../lib/qa.mjs';
 import { history as gitHistory } from '../lib/atlas.mjs';
 import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDecision } from '../lib/decisions.mjs';
-import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
+import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, outgrown, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
 import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, globRe, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
 import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, generatedIn, generatedPatterns, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
@@ -1008,6 +1008,72 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         const all = new Set(hashesNow().keys());
         return changedAndNew(CWD, base).filter((f) => all.has(f));
     };
+    const planOf = (files) => {
+        if (!files.length) return null;
+        try {
+            return planRoute(files, { graph: graphNow(), owners: project.owners ?? readJson(path.resolve(CWD, 'owners.json'), null), flow: flowDef, planning: { ...DEFAULT_PLANNING, ...(project.planning ?? {}) } });
+        } catch {
+            return null; // a plan that cannot be made changes nothing; the route stays as it is
+        }
+    };
+    const fixLimits = () => ({ ...FIX_LIMITS, ...(project.fix ?? {}) });
+    /** The checks of a fix that do not stand on its content now: [{ name, why }]; not the check it leaves for a shared run. */
+    const changedSinceChecks = (item) => {
+        const waits = new Set((itemState(events(), item)?.deferred ?? []).map((a) => a.check));
+        const written = checkNames().filter((n) => outputsOf(n).length);
+        const last = new Map(ofItem(events(), item).filter((e) => e.kind === 'evidence').map((e) => [e.name, e]));
+        const now = hashesNow();
+        return (project.fix?.checks ?? checkNames()).filter((n) => !waits.has(n)).flatMap((name) => {
+            const ev = last.get(name);
+            if (!ev) return [{ name, why: 'was not run' }];
+            if (!ev.ok) return [{ name, why: 'fails' }];
+            if (!ev.state || ev.state === sourceNow()) return [];
+            const then = readJson(snapshotFile(item, ev.state), null);
+            if (!then) return [{ name, why: 'ran on another state of the sources' }];
+            const res = coversOf(name).map(globRe);
+            const moved = [...new Set([...Object.keys(then), ...now.keys()])].filter((f) => then[f] !== now.get(f) && res.some((re) => re.test(f)) && !written.some((n) => isOutputOf(n, f)));
+            return moved.length ? [{ name, why: `ran before ${moved.slice(0, 3).join(', ')}${moved.length > 3 ? ` and ${moved.length - 3} more` : ''} changed` }] : [];
+        });
+    };
+    /** The size and the risk of a fix, on what changed. */
+    const measureFix = (item, files, plan) => {
+        const mine = files.filter(notKit);
+        // -z: a name with a letter outside ASCII comes as it is, so its added and removed lines are found, not its whole length
+        const numstat = gitPaths(CWD, ['diff', '--numstat', '--no-renames', baseOf(item)]).map((l) => l.split('\t'));
+        const tracked = new Map(numstat.map(([a, d, ...f]) => [f.join('\t'), (Number(a) || 0) + (Number(d) || 0)]));
+        const lines = mine.reduce((n, f) => n + (tracked.get(f) ?? (fs.existsSync(path.join(CWD, f)) && fs.statSync(path.join(CWD, f)).size < 400000 ? fs.readFileSync(path.join(CWD, f), 'utf-8').split('\n').length : 0)), 0);
+        return { lines, files: mine, risk: plan?.risk?.level ?? 'low', reasons: plan?.risk?.reasons ?? [] };
+    };
+    /**
+     * The level an item must close at. A fix may have its own ("requiredFix" in govern; as "required" when not given) — only
+     * while it is one: measured here again, on all that changed since it opened, so neither a change made after the verdict
+     * nor a project that keeps its routes fixed ("adapt": false) lets something bigger out at the level of a fix.
+     */
+    const requiredFix = () => {
+        const all = Number(govern.required ?? 1);
+        if (govern.requiredFix === undefined) return all;
+        const n = Number(govern.requiredFix);
+        if (!Number.isInteger(n) || n < 1 || n > 4) fail('govern.requiredFix: a whole number from 1 to 4 — at 0 a fix would close with nothing checked');
+        return Math.min(n, all);
+    };
+    const requiredOf = (item, { why = [] } = {}) => {
+        const all = Number(govern.required ?? 1);
+        const low = requiredFix();
+        const state = low < all ? itemState(events(), item) : null;
+        if (state?.mode !== 'fix') return all;
+        if (state.closed) return ofItem(events(), item).filter((e) => e.kind === 'item.close').at(-1)?.required ?? all;
+        const grew = adaptationsOf(events(), item).some((a) => a.op === 'judge');
+        const written = checkNames().filter((n) => outputsOf(n).length);
+        const byBuild = written.length ? new Set(ownSince(item, 'build').files) : new Set();
+        // a baseline its check rewrote is no part of the fix's size; one the build changed is
+        const files = changedSinceOpen(item).filter((f) => byBuild.has(f) || !written.some((n) => isOutputOf(n, f)));
+        const plan = planOf(files);
+        const reasons = outgrown(measureFix(item, files, plan), fixLimits());
+        if (files.length && !plan) reasons.push('its risk could not be measured');
+        if (grew && !reasons.length) reasons.push('it outgrew a fix while it ran');
+        why.push(...reasons);
+        return reasons.length ? all : low;
+    };
     let adapted = false;
     const adaptNow = (item) => {
         if (adapted || project.adapt === false) return [];
@@ -1018,23 +1084,11 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         // while it holds exactly what that run left; the same file changed by anything else counts
         const byRun = new Map(ofItem(events(), item).filter((e) => e.kind === 'evidence' && e.ok && e.imported?.wrote).flatMap((e) => e.imported.wrote.map((f) => [f, e.outputs?.[f]])));
         const files = changedSinceOpen(item).filter((f) => !byRun.has(f) || byRun.get(f) !== hashesNow().get(f));
-        let plan = null;
-        if (files.length) {
-            try {
-                plan = planRoute(files, { graph: graphNow(), owners: project.owners ?? readJson(path.resolve(CWD, 'owners.json'), null), flow: flowDef, planning: { ...DEFAULT_PLANNING, ...(project.planning ?? {}) } });
-            } catch {
-                plan = null; // a plan that cannot be made changes nothing; the route stays as it is
-            }
-        }
+        const plan = planOf(files);
         const found = adapt({ state, flow: flowDef, plan, events: events(), facets: allFacets(), loadoutOf: loadoutRefs, limits: { ...ADAPT, ...(project.adaptLimits ?? {}) } });
         // a fix is measured once the build has started: more than a fix gets the steps a fix goes without (plan 3.4a)
         if (state.mode === 'fix' && state.steps.some((s) => s.id === 'build' && s.attempts > 0)) {
-            const mine = files.filter(notKit);
-            // -z: a name with a letter outside ASCII comes as it is, so its added and removed lines are found, not its whole length
-            const numstat = gitPaths(CWD, ['diff', '--numstat', '--no-renames', baseOf(item)]).map((l) => l.split('\t'));
-            const tracked = new Map(numstat.map(([a, d, ...f]) => [f.join('\t'), (Number(a) || 0) + (Number(d) || 0)]));
-            const lines = mine.reduce((n, f) => n + (tracked.get(f) ?? (fs.existsSync(path.join(CWD, f)) && fs.statSync(path.join(CWD, f)).size < 400000 ? fs.readFileSync(path.join(CWD, f), 'utf-8').split('\n').length : 0)), 0);
-            const more = escalateFix({ state, flow: flowDef, measured: { lines, files: mine, risk: plan?.risk?.level ?? 'low', reasons: plan?.risk?.reasons ?? [] }, limits: { ...FIX_LIMITS, ...(project.fix ?? {}) }, have: adaptationsOf(events(), item) });
+            const more = escalateFix({ state, flow: flowDef, measured: measureFix(item, files, plan), limits: fixLimits(), have: adaptationsOf(events(), item) });
             found.push(...more);
         }
         for (const a of found) say({ kind: 'route.adapt', item, ...a });
@@ -1092,7 +1146,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const declared = (project.owner ?? []).filter((a) => a && a.id && a.do && onRoute.has(a.before ?? 'close')).map((a) => ({ id: a.id, before: a.before ?? 'close', do: a.do, why: a.why, check: typeof a.check === 'string' ? a.check : undefined, fixes: a.fixes }));
             for (const a of declared) if (a.fixes !== undefined && !sharedActions([a]).length) fail(`flow open: owner action "${a.id}": "fixes" is a whole number of at least 2, of an action that names a "check"`);
             // one run for several fixes ("fixes": N): not where the project requires every check of every item (level 2 and up)
-            const { now: due, deferred } = splitActions(declared, events(), { fix: fixMode && Number(govern.required ?? 1) < 2 });
+            const { now: due, deferred } = splitActions(declared, events(), { fix: fixMode && requiredFix() < 2 });
             const covering = due.filter((a) => a.covers?.length);
             const ownerActions = due.map(({ fixes, covers, ...a }) => a);
             const waits = deferred.map(({ fixes, ...a }) => a);
@@ -1488,8 +1542,16 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const unread = lastScan?.partial ? (lastScan.approvals ?? []).filter((a) => a.startsWith('not-scanned:') && !granted.has(a)) : [];
             if (unread.length) fail(`flow close: the scan could not read ${unread.length} changed file(s): ${unread.map((a) => a.slice('not-scanned:'.length)).join(', ')}\nLook at each yourself, then: facet approve <name> --by <person> --note "<why it holds no secret>"\n  ${unread.join('\n  ')}`);
             const verdictOnItem = judged(item);
-            const g = gate(verdictOnItem, { required: Number(opt('level', govern.required ?? 1)) });
-            if (!g.allow) fail(`${renderEvaluation(verdictOnItem, g)}\n\nflow close: the policy is not met. Fix what is listed, or let a person take the decision on record:\n  facet waive <rule> --item ${item} --reason "…" --by <name>`);
+            const more = [];
+            const needs = requiredOf(item, { why: more });
+            const g = gate(verdictOnItem, { required: Number(opt('level', needs)) });
+            if (!g.allow) fail(`${renderEvaluation(verdictOnItem, g)}\n${more.length ? `\nmore than a fix, so it closes at the level of any item (L${needs}): ${more.join('; ')}\n` : ''}\n\nflow close: the policy is not met. Fix what is listed, or let a person take the decision on record:\n  facet waive <rule> --item ${item} --reason "…" --by <name>`);
+            // at the lower level of a fix the policy does not ask for fresh checks (they are L2): what it closes on is said here —
+            // every check but the one it leaves for later passed on this content; a baseline a check writes is not content of the fix
+            if (needs < Number(govern.required ?? 1)) {
+                const late = changedSinceChecks(item);
+                if (late.length) fail(`flow close: ${late.map((l) => `${l.name} ${l.why}`).join('; ')} — run what the change touches, then close: facet check --stale --item ${item}`);
+            }
             const ev = events();
             const blamed = new Set(ofItem(ev, item).filter((e) => e.kind === 'verdict').flatMap((v) => (v.fixes ?? []).map((f) => f.agent)));
             let settled = 0;
@@ -1501,7 +1563,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             const base = ofItem(ev, item).find((e) => e.kind === 'item.open')?.base;
             const commits = base ? (spawnSync('git', ['rev-list', '--abbrev-commit', `${base}..HEAD`], { cwd: CWD, encoding: 'utf-8' }).stdout ?? '').split('\n').filter(Boolean) : [];
-            say({ kind: 'item.close', item, commit: opt('commit') ?? commits[0], commits, level: verdictOnItem.level });
+            say({ kind: 'item.close', item, commit: opt('commit') ?? commits[0], commits, level: verdictOnItem.level, required: needs < Number(govern.required ?? 1) ? needs : undefined });
             const excepted = ofItem(events(), item).filter((e) => e.kind === 'evidence' && e.name === 'scan').at(-1)?.waived ?? [];
             if (excepted.length) console.log(`closed with exceptions to the scan:\n${excepted.map((w) => `  ${w.kind} at ${w.where} — by ${w.by}, until ${w.expires.slice(0, 10)}`).join('\n')}`);
             const proxied = (approvedCriteria(events(), item)?.criteria ?? []).filter((c) => String(c.proxy ?? '').trim());
@@ -1843,7 +1905,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const item = opt('item') ?? theItem(false) ?? closedItems(events()).at(-1);
             if (!item) fail('assure: no item yet');
             const e = judged(item);
-            const g = gate(e, { required: Number(opt('level', govern.required ?? 1)) });
+            const g = gate(e, { required: Number(opt('level', requiredOf(item))) });
             console.log(flag('json') ? JSON.stringify({ ...e, gate: g }, null, 2) : renderEvaluation(e, g));
             process.exit(g.allow ? 0 : 1);
         },
@@ -2776,11 +2838,16 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             }
             if (sub === 'readiness') {
                 const ev = events();
-                const items = [...closedItems(ev), ...openItems(ev)].map((i) => ({ item: i, closed: closedItems(ev).includes(i), level: judged(i).level }));
+                const items = [...closedItems(ev), ...openItems(ev)].map((i) => ({ item: i, closed: closedItems(ev).includes(i), level: judged(i).level, required: requiredOf(i) }));
                 const charters = fs.existsSync(chartersDir(CWD)) ? fs.readdirSync(chartersDir(CWD)).map((f) => readJson(path.join(chartersDir(CWD), f), {})) : [];
                 const explored = new Set(charters.filter((c) => c.status === 'closed').flatMap((c) => c.covered ?? []));
                 const flaky = [...trustGraphNow().nodes.values()].filter((n) => n.kind === 'tool' && n.notes.some((x) => /both pass and fail|another answer/.test(x))).map((n) => n.id.slice(5));
                 const r = readiness({ bugs: loadBugs(CWD), items, required: Number(govern.required ?? 1), risk: opt('since') ? riskNow() : [], explored, flaky });
+                // a run closed fixes left for later stands between them and a release, whatever their level
+                for (const o of owedRuns(ev)) {
+                    r.go = false;
+                    r.stop.push(`${o.item} owes ${o.check}: facet owner run ${o.action} --batch --by <name>`);
+                }
                 const text = renderReadiness(r);
                 if (opt('html')) {
                     const out = path.resolve(CWD, opt('html'));

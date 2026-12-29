@@ -91,6 +91,7 @@ Wszystko jest opcjonalne i znajduje się w `facet.json` (lub pod `"facetkit"` w 
 |---|---|---|
 | `govern.checks` | własne kontrole projektu, uruchamiane przez `facet check` i przez inspektora | `{ "unit": { "run": "npm test", "covers": ["src/**", "test/**"] } }` |
 | `govern.required` | najniższy poziom, na którym zadanie może zostać zamknięte (0–4) | `1` |
+| `govern.requiredFix` | to samo dla poprawek (`flow open --fix`), gdy może być niższy (1–4) | jak `required` |
 | `govern.env` | zmienne środowiskowe potrzebne kontrolom (innych nie dostają) | `["NODE_OPTIONS"]` |
 | `dirs` | gdzie jest kod — dla szwów i atlasu | zapisywane przez `init` na podstawie tego, co istnieje |
 
