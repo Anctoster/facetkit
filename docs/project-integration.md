@@ -91,6 +91,7 @@ All of it is optional and lives in `facet.json` (or under `"facetkit"` in `packa
 |---|---|---|
 | `govern.checks` | your project's own checks, run by `facet check` and by the inspector | `{ "unit": { "run": "npm test", "covers": ["src/**", "test/**"] } }` |
 | `govern.required` | the lowest level an item may close at (0–4) | `1` |
+| `govern.requiredFix` | the same for fixes (`flow open --fix`), when it may be lower (1–4) | as `required` |
 | `govern.env` | environment variables your checks need (they get no others) | `["NODE_OPTIONS"]` |
 | `dirs` | where the code is, for seams and the atlas | written by `init` from what exists |
 

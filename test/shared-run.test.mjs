@@ -142,3 +142,69 @@ test('cli: a project that requires level 2 shares nothing; "fixes" without a che
     write(root, 'facet.json', JSON.stringify(conf));
     assert.match(f('flow', 'open', 'F1', '--fix', '--brief', 'brief.md').stderr, /"fixes" is a whole number of at least 2, of an action that names a "check"/);
 });
+
+test('cli: a level of their own for fixes — owed and closed at L1 while features need L2; what is no fix needs L2 too', () => {
+    const { root, f, must, commit, start, finish, journal } = project({ required: 2, requiredFix: 1 });
+    assert.match(start('F1'), /full-run \(accept\) is not asked in this fix/);
+    const one = finish('F1');
+    assert.match(one.closed, /F1 closed at L1[\s\S]*accept: owed by F1/);
+    assert.equal(journal().filter((e) => e.kind === 'item.close').at(-1).required, 1, 'the record says which level it closed under');
+    // the release: the level is no reason to stop, the run it owes is
+    const stop = f('qa', 'readiness').stdout;
+    assert.match(stop, /NO-GO[\s\S]*F1 owes accept: facet owner run full-run --batch/);
+    assert.doesNotMatch(stop, /F1 closed at L1/);
+
+    // made bigger after the verdict of the tool: the size is measured again at the close
+    start('F2');
+    must('flow', 'judge', '--item', 'F2');
+    write(root, 'src/F2.mjs', `${Array.from({ length: 90 }, (_, i) => `export const x${i} = ${i};`).join('\n')}\n`);
+    must('flow', 'start', 'commit', '--item', 'F2');
+    commit('F2');
+    must('flow', 'end', 'commit', '--item', 'F2', '--status', 'DONE', '--force');
+    const big = f('flow', 'close', '--item', 'F2');
+    assert.equal(big.status, 1);
+    assert.match(big.stderr, /gate \(needs L2\): DENY[\s\S]*more than a fix, so it closes at the level of any item \(L2\): \d+ changed lines/);
+    f('flow', 'yield', '--item', 'F2');
+
+    must('flow', 'open', 'N1', '--route', '', '--force');
+    assert.match(f('assure', '--item', 'N1').stdout, /needs L2/, 'a feature');
+});
+
+test('cli: a security file or a visual zone in a fix asks for the long run and the level of any item; requiredFix 0 is refused', () => {
+    for (const file of ['src/auth/session.mjs', 'src/ui/sheet.css']) {
+        const { root, f, must } = project({ required: 2, requiredFix: 1 });
+        const conf = JSON.parse(fs.readFileSync(path.join(root, 'facet.json'), 'utf-8'));
+        conf.fix = { visual: ['src/ui/**'] };
+        write(root, 'facet.json', JSON.stringify(conf));
+        spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'conf'], { cwd: root });
+        must('flow', 'open', 'F1', '--fix', '--brief', 'brief.md');
+        must('flow', 'start', 'red', '--item', 'F1');
+        must('red', 'item', '--item', 'F1');
+        must('flow', 'end', 'red', '--item', 'F1', '--status', 'DONE', '--force');
+        must('flow', 'start', 'build', '--item', 'F1');
+        write(root, file, 'x');
+        must('flow', 'end', 'build', '--item', 'F1', '--status', 'DONE', '--force');
+        const state = itemState(readJournal(path.join(root, '.facet', 'journal')), 'F1');
+        assert.deepEqual([state.owner.map((a) => a.id), state.deferred], [['full-run'], []], file);
+        assert.match(f('assure', '--item', 'F1').stdout, /needs L2/, file);
+    }
+    const { f } = project({ required: 2, requiredFix: 0 });
+    assert.match(f('flow', 'open', 'F1', '--fix', '--brief', 'brief.md').stderr, /requiredFix: a whole number from 1 to 4/);
+});
+
+test('cli: a fix changed after its verdict does not close at the lower level on checks of the old content', () => {
+    const { root, f, must, commit, start } = project({ required: 2, requiredFix: 1 });
+    start('F1');
+    must('flow', 'judge', '--item', 'F1');
+    write(root, 'src/F1.mjs', 'export const b = 2; // after the verdict\n');
+    must('flow', 'start', 'commit', '--item', 'F1');
+    commit('F1');
+    must('flow', 'end', 'commit', '--item', 'F1', '--status', 'DONE', '--force');
+    const r = f('flow', 'close', '--item', 'F1');
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /unit ran before src\/F1\.mjs changed; item ran before src\/F1\.mjs changed — run what the change touches/);
+    must('check', '--stale', '--item', 'F1');
+    // the baseline recorded with the commit is a check's own output, not a change of the fix
+    write(root, 'e2e/baseline.json', '["F1"]');
+    must('flow', 'close', '--item', 'F1');
+});

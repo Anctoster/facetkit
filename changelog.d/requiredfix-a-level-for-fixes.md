@@ -1,0 +1,2 @@
+### Added
+- **A required level of their own for fixes.** `"govern": { "required": 2, "requiredFix": 1 }`: a fix closes at L1 and may owe the long run it shares with others, while features still need L2. The change is measured again at the close: over the limits of a fix, high risk, a visual zone or a risk that cannot be measured, and the item needs `required`. Every check but the one left for later must have passed on the content that closes. Without `requiredFix` nothing changes. `facet qa readiness` says NO-GO while a closed fix owes its run.
