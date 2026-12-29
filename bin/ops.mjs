@@ -1488,7 +1488,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const unread = lastScan?.partial ? (lastScan.approvals ?? []).filter((a) => a.startsWith('not-scanned:') && !granted.has(a)) : [];
             if (unread.length) fail(`flow close: the scan could not read ${unread.length} changed file(s): ${unread.map((a) => a.slice('not-scanned:'.length)).join(', ')}\nLook at each yourself, then: facet approve <name> --by <person> --note "<why it holds no secret>"\n  ${unread.join('\n  ')}`);
             const verdictOnItem = judged(item);
-            const g = gate(verdictOnItem, { required: Number(opt('level', govern.required ?? 1)) });
+            // --level asks for more than the project does, never for less: what is lowered is a rule, by a person, on record (facet waive)
+            const asked = opt('level') === undefined ? 0 : Number(opt('level'));
+            const floor = Number(govern.required ?? 1);
+            if (!Number.isInteger(asked) || asked < 0 || asked > 4) fail('flow close: --level is a whole number from 0 to 4');
+            if (opt('level') !== undefined && asked < floor) fail(`flow close: --level ${asked} is below what the project requires (L${floor}) — it can only ask for more. To accept a rule that is not met: facet waive <rule> --item ${item} --reason "…" --by <name>`);
+            const g = gate(verdictOnItem, { required: Math.max(asked, floor) });
             if (!g.allow) fail(`${renderEvaluation(verdictOnItem, g)}\n\nflow close: the policy is not met. Fix what is listed, or let a person take the decision on record:\n  facet waive <rule> --item ${item} --reason "…" --by <name>`);
             const ev = events();
             const blamed = new Set(ofItem(ev, item).filter((e) => e.kind === 'verdict').flatMap((v) => (v.fixes ?? []).map((f) => f.agent)));
