@@ -2945,7 +2945,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             if (mode === 'run') {
                 const files = list(opt('files'));
                 if (!files.length || !opt('test')) fail('canary run: facet canary run --files a,b --test "CMD" [--max 5] [--guard tests]');
-                const r = probe({ cwd: CWD, files, test: opt('test'), max: Number(opt('max', 5)), timeoutSec: Number(opt('timeout', 120)), maxMinutes: Number(opt('max-minutes', 10)), env: commandEnv() });
+                const r = probe({ cwd: CWD, inPlace: flag('in-place'), files, test: opt('test'), max: Number(opt('max', 5)), timeoutSec: Number(opt('timeout', 120)), maxMinutes: Number(opt('max-minutes', 10)), env: commandEnv() });
                 if (r.baseline !== 'green') fail(`canary: ${r.message}`, 2);
                 for (let i = 0; i < r.killed; i++) say({ kind: 'canary', guard: opt('guard', 'tests'), caught: true });
                 for (const m of r.survived) say({ kind: 'canary', guard: opt('guard', 'tests'), caught: false, where: `${m.file}:${m.line}` });

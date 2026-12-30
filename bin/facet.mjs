@@ -78,7 +78,7 @@ const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
 const own = split < 0 ? argv : argv.slice(0, split);
 const rest = split < 0 ? [] : argv.slice(split + 1);
-const [command, ...positional] = own.filter((a, i) => !a.startsWith('--') && !(own[i - 1]?.startsWith('--') && !['--json', '--verbose', '--plan', '--check', '--force', '--record', '--snapshot', '--no-atlas', '--no-history', '--neighbours', '--minimal', '--claude', '--rerun', '--redo', '--no-sign', '--accept', '--provisional', '--all', '--post-pr', '--github', '--batch'].includes(own[i - 1])));
+const [command, ...positional] = own.filter((a, i) => !a.startsWith('--') && !(own[i - 1]?.startsWith('--') && !['--json', '--verbose', '--plan', '--check', '--force', '--record', '--snapshot', '--no-atlas', '--no-history', '--neighbours', '--minimal', '--claude', '--rerun', '--redo', '--no-sign', '--accept', '--provisional', '--all', '--post-pr', '--github', '--batch', '--in-place'].includes(own[i - 1])));
 const flag = (name) => own.includes(`--${name}`);
 const opt = (name, fallback) => (own.includes(`--${name}`) ? own[own.indexOf(`--${name}`) + 1] : fallback);
 const opts = (name) => own.flatMap((a, i) => (a === `--${name}` ? [own[i + 1]] : []));
@@ -201,11 +201,13 @@ const commands = {
     mutate() {
         const files = list(opt('files'));
         const test = opt('test');
-        if (!files.length || !test) fail('mutate: facet mutate --files a.ts,b.ts --test "npm test -- a" [--ref HEAD] [--max 12] [--allow 0]');
-        const r = probe({ cwd: CWD, files, test, ref: opt('ref'), max: Number(opt('max', 12)), timeoutSec: Number(opt('timeout', 120)), maxMinutes: Number(opt('max-minutes', 10)), log: flag('verbose') ? console.log : undefined, equivalents: opt('equivalents') ? readJson(path.resolve(CWD, opt('equivalents')), []) : [], env: safeEnv({ allow: project.govern?.env ?? [] }) });
+        if (!files.length || !test) fail('mutate: facet mutate --files a.ts,b.ts --test "npm test -- a" [--ref HEAD] [--max 12] [--allow 0] [--in-place]');
+        const r = probe({ cwd: CWD, inPlace: flag('in-place'), files, test, ref: opt('ref'), max: Number(opt('max', 12)), timeoutSec: Number(opt('timeout', 120)), maxMinutes: Number(opt('max-minutes', 10)), log: flag('verbose') ? console.log : undefined, equivalents: opt('equivalents') ? readJson(path.resolve(CWD, opt('equivalents')), []) : [], env: safeEnv({ allow: project.govern?.env ?? [] }) });
         if (r.baseline !== 'green') fail(`mutate: ${r.message}`, 2);
         console.log(`mutants: ${r.planned} of ${r.total} possible · detected ${r.killed} · survived ${r.survived.length} · equivalent (declared) ${r.equivalent.length} · invalid (did not load) ${r.invalid.length}${r.notRun ? ` · not executed ${r.notRun} (time limit)` : ''} · ${r.minutes} min`);
         for (const s of r.survived) console.log(`  SURVIVED ${s.file}:${s.line} [${s.op}]  ${s.before}  →  ${s.after}`);
+        for (const w of r.rewrote ?? []) console.log(`  note: with ${w.file}:${w.line} [${w.op}] broken the tests rewrote ${w.files} file(s) (${w.first.join(', ')}${w.files > w.first.length ? ', …' : ''}) — in the copy, your files are untouched`);
+        if (r.outside) console.log(`  ! ${r.outside.length} file(s) of the project itself changed meanwhile (${r.outside.slice(0, 3).join(', ')}${r.outside.length > 3 ? ', …' : ''}): a test writes to an absolute path, or somebody was at work — look at git status`);
         if (r.survived.length) console.log('A survivor means no test noticed that change: add the missing assertion, or note in one line why the mutant is equivalent.');
         if (opt('out')) fs.writeFileSync(path.resolve(CWD, opt('out')), JSON.stringify(r, null, 2));
         if (r.planned) evidence('mutate', r.survived.length <= Number(opt('allow', 0)), +(r.killed / r.planned).toFixed(2), `${r.killed}/${r.planned} killed`);
