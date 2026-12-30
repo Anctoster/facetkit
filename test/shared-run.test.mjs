@@ -142,3 +142,150 @@ test('cli: a project that requires level 2 shares nothing; "fixes" without a che
     write(root, 'facet.json', JSON.stringify(conf));
     assert.match(f('flow', 'open', 'F1', '--fix', '--brief', 'brief.md').stderr, /"fixes" is a whole number of at least 2, of an action that names a "check"/);
 });
+
+test('cli: a level of their own for fixes — owed and closed at L1 while features need L2; what is no fix needs L2 too', () => {
+    const { root, f, must, commit, start, finish, journal } = project({ required: 2, requiredFix: 1 });
+    assert.match(start('F1'), /full-run \(accept\) is not asked in this fix/);
+    const one = finish('F1');
+    assert.match(one.closed, /F1 closed at L1[\s\S]*accept: owed by F1/);
+    assert.equal(journal().filter((e) => e.kind === 'item.close').at(-1).required, 1, 'the record says which level it closed under');
+    // the release: the level is no reason to stop, the run it owes is
+    const stop = f('qa', 'readiness').stdout;
+    assert.match(stop, /NO-GO[\s\S]*F1 owes accept: facet owner run full-run --batch/);
+    assert.doesNotMatch(stop, /F1 closed at L1/);
+
+    // made bigger after the verdict of the tool: the size is measured again at the close
+    start('F2');
+    must('flow', 'judge', '--item', 'F2');
+    write(root, 'src/F2.mjs', `${Array.from({ length: 90 }, (_, i) => `export const x${i} = ${i};`).join('\n')}\n`);
+    must('flow', 'start', 'commit', '--item', 'F2');
+    commit('F2');
+    must('flow', 'end', 'commit', '--item', 'F2', '--status', 'DONE', '--force');
+    const big = f('flow', 'close', '--item', 'F2');
+    assert.equal(big.status, 1);
+    assert.match(big.stderr, /gate \(needs L2\): DENY[\s\S]*more than a fix, so it closes at the level of any item \(L2\): \d+ changed lines/);
+    f('flow', 'yield', '--item', 'F2');
+
+    must('flow', 'open', 'N1', '--route', '', '--force');
+    assert.match(f('assure', '--item', 'N1').stdout, /needs L2/, 'a feature');
+});
+
+test('cli: a security file or a visual zone in a fix asks for the long run and the level of any item; requiredFix 0 is refused', () => {
+    for (const file of ['src/auth/session.mjs', 'src/ui/sheet.css']) {
+        const { root, f, must } = project({ required: 2, requiredFix: 1 });
+        const conf = JSON.parse(fs.readFileSync(path.join(root, 'facet.json'), 'utf-8'));
+        conf.fix = { visual: ['src/ui/**'] };
+        write(root, 'facet.json', JSON.stringify(conf));
+        spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'conf'], { cwd: root });
+        must('flow', 'open', 'F1', '--fix', '--brief', 'brief.md');
+        must('flow', 'start', 'red', '--item', 'F1');
+        must('red', 'item', '--item', 'F1');
+        must('flow', 'end', 'red', '--item', 'F1', '--status', 'DONE', '--force');
+        must('flow', 'start', 'build', '--item', 'F1');
+        write(root, file, 'x');
+        must('flow', 'end', 'build', '--item', 'F1', '--status', 'DONE', '--force');
+        const state = itemState(readJournal(path.join(root, '.facet', 'journal')), 'F1');
+        assert.deepEqual([state.owner.map((a) => a.id), state.deferred], [['full-run'], []], file);
+        assert.match(f('assure', '--item', 'F1').stdout, /needs L2/, file);
+    }
+    const { f } = project({ required: 2, requiredFix: 0 });
+    assert.match(f('flow', 'open', 'F1', '--fix', '--brief', 'brief.md').stderr, /requiredFix: a whole number from 1 to 4/);
+});
+
+test('cli: a fix changed after its verdict does not close at the lower level on checks of the old content', () => {
+    const { root, f, must, commit, start } = project({ required: 2, requiredFix: 1 });
+    start('F1');
+    must('flow', 'judge', '--item', 'F1');
+    write(root, 'src/F1.mjs', 'export const b = 2; // after the verdict\n');
+    must('flow', 'start', 'commit', '--item', 'F1');
+    commit('F1');
+    must('flow', 'end', 'commit', '--item', 'F1', '--status', 'DONE', '--force');
+    const r = f('flow', 'close', '--item', 'F1');
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /unit ran before src\/F1\.mjs changed; item ran before src\/F1\.mjs changed — run what the change touches/);
+    must('check', '--stale', '--item', 'F1');
+    // the baseline recorded with the commit is a check's own output, not a change of the fix
+    write(root, 'e2e/baseline.json', '["F1"]');
+    must('flow', 'close', '--item', 'F1');
+});
+
+test('cli: closing a fix at the lower level names each check that does not stand: never run, failing, of unknown or lost content', () => {
+    const { root, f, must, commit, start } = project({ required: 2, requiredFix: 1 });
+    start('F1');
+    must('flow', 'judge', '--item', 'F1');
+    must('flow', 'start', 'commit', '--item', 'F1');
+    commit('F1');
+    must('flow', 'end', 'commit', '--item', 'F1', '--status', 'DONE', '--force');
+    const conf = JSON.parse(fs.readFileSync(path.join(root, 'facet.json'), 'utf-8'));
+    const close = () => f('flow', 'close', '--item', 'F1');
+    // a check registered later was never run on this fix
+    conf.fix = { maxFiles: 9 };
+    conf.govern.checks.late = 'node -e 0';
+    write(root, 'facet.json', JSON.stringify(conf));
+    commit('conf');
+    assert.match(close().stderr, /late was not run/);
+    // and one that fails is not a check that stands
+    conf.govern.checks.late = 'node -e "process.exit(1)"';
+    write(root, 'facet.json', JSON.stringify(conf));
+    commit('conf 2');
+    f('check', 'late', '--item', 'F1');
+    assert.match(close().stderr, /late fails/);
+    conf.govern.checks.late = 'node -e 0';
+    write(root, 'facet.json', JSON.stringify(conf));
+    commit('conf 3');
+    must('check', '--item', 'F1');
+    // the record of what the checks ran on is gone and the content moved on
+    fs.rmSync(path.join(root, '.work', 'F1', 'states'), { recursive: true, force: true });
+    write(root, 'src/a.mjs', 'export const a = 5;\n');
+    commit('more');
+    assert.match(close().stderr, /ran on another state of the sources/);
+    must('check', '--item', 'F1');
+    // four changed files are named three at a time
+    for (const n of [1, 2, 3, 4]) write(root, `src/n${n}.mjs`, `export const n = ${n};\n`);
+    commit('four more');
+    assert.match(close().stderr, /ran before src\/n1\.mjs, src\/n2\.mjs, src\/n3\.mjs and 1 more changed/);
+});
+
+test('cli: the size of a fix counts removed lines and new files; a baseline its check wrote is not part of it, one the build wrote is', () => {
+    const sized = (prepare, change) => {
+        const { root, f, must, commit } = project({ required: 2, requiredFix: 1 });
+        prepare(root);
+        commit('prepared');
+        must('flow', 'open', 'F1', '--fix', '--brief', 'brief.md');
+        must('flow', 'start', 'red', '--item', 'F1');
+        must('red', 'item', '--item', 'F1');
+        must('flow', 'end', 'red', '--item', 'F1', '--status', 'DONE', '--force');
+        const outside = change(root, 'before');
+        must('flow', 'start', 'build', '--item', 'F1');
+        if (!outside) change(root, 'build');
+        must('flow', 'end', 'build', '--item', 'F1', '--status', 'DONE', '--force');
+        return /needs (L\d)/.exec(f('assure', '--item', 'F1').stdout)[1];
+    };
+    const lines = (n) => Array.from({ length: n }, (_, i) => `export const v${i} = ${i};`).join('\n');
+    const long = (root) => write(root, 'src/long.mjs', `${lines(70)}\n`);
+    assert.equal(sized(long, (root) => void write(root, 'src/long.mjs', '\n')), 'L2', '70 lines removed');
+    assert.equal(sized(long, (root) => void write(root, 'src/long.mjs', `${lines(69)}\n`)), 'L1', 'one line removed from a long file');
+    assert.equal(sized(() => {}, (root) => void write(root, 'src/new.mjs', `${lines(70)}\n`)), 'L2', 'a new file of 70 lines');
+    const baseline = (root) => write(root, 'e2e/baseline.json', JSON.stringify(Array.from({ length: 90 }, (_, i) => i), null, 1));
+    assert.equal(sized(() => {}, (root, when) => {
+        if (when === 'before') baseline(root);
+        else write(root, 'src/F1.mjs', 'export const b = 1;\n');
+        return false;
+    }), 'L1', 'recorded before the build');
+    assert.equal(sized(() => {}, (root, when) => void (when === 'build' && baseline(root))), 'L2', 'the build wrote it');
+});
+
+test('cli: without "required" in the settings an item needs L1', () => {
+    const { f, must } = project({ required: undefined });
+    must('flow', 'open', 'N1', '--route', '', '--force');
+    assert.match(f('assure', '--item', 'N1').stdout, /needs L1/);
+});
+
+test('cli: a fix that grew while it ran keeps the level of any item, though it shrank again', () => {
+    const { root, f, must, start } = project({ required: 2, requiredFix: 1 });
+    start('F1');
+    write(root, 'src/F1.mjs', `${Array.from({ length: 90 }, (_, i) => `export const v${i} = ${i};`).join('\n')}\n`);
+    must('flow', 'next', '--item', 'F1');
+    write(root, 'src/F1.mjs', 'export const b = 1;\n');
+    assert.match(f('assure', '--item', 'F1').stdout, /needs L2/);
+});

@@ -353,8 +353,10 @@ A full run of half an hour costs a small fix more than the fix. `"fixes": 3` on 
 - **What is owed is said, not forgotten:** at every close, in `flow status` with nothing open, and in `facet owner owed`. `facet owner owed --check` exits 1 while anything is owed: put it before whatever publishes.
 - **Sooner than the third fix:** `facet owner run full-run --batch --by <name>`, with no item open and everything committed. The run is tied to the state and the commit, and covers the fixes whose commit is in that tree. A fix that was squashed or rebased in is named by a person (`--covers <item>`) and recorded as declared.
 - **Any passing run covers:** a feature's full run on a tree that holds the fixes clears them too. A failing one clears nothing; `facet pilot report` counts shared runs passed, failed and still owed (`sharedRuns`).
-- **The level stays honest:** a fix closed without the check is L1, and a later shared run does not raise it. With `govern.required` 2 or more nothing is shared: every fix is asked.
+- **The level stays honest:** a fix closed without the check is L1, and a later shared run does not raise it. With `govern.required` 2 or more nothing is shared — every fix is asked — unless fixes have a level of their own (below).
 - **A fix that grows out of its limits** (lines, files, risk, a visual zone) is asked for the run itself, with its inspector.
+
+`"govern": { "required": 2, "requiredFix": 1 }` lets fixes close at L1 while everything else needs L2 (1 to 4, never above `required`; without it, fixes need what everything needs). It holds only for what is still a fix: at the close the change is measured again on all that changed since the item opened. More lines or files than `fix.maxLines` / `fix.maxFiles`, high risk (security-relevant files among it), a `fix.visual` zone, or a risk that could not be measured — and the item needs `required`. Every check except the one left for the shared run must stand on the content that closes: a file changed after the verdict is refused until `facet check --stale` has run. `item.close` records the level it closed under, and `facet qa readiness` says NO-GO while a closed fix owes its run.
 
 Until the run is done, a regression can sit in up to N fixes, and it takes longer to say which one brought it. That is the price of the time saved.
 
