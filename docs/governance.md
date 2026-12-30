@@ -10,7 +10,7 @@ Evidence is an event `{ kind: "evidence", item, name, ok, value }`. It is writte
 |---|---|---|
 | `scan` | `facet scan`, and always by `facet flow close` | no secret, forbidden path, dangerous command or injected instruction in what the item changed and did |
 | `trace` | `facet trace --spec … --tests …` | every specification clause is claimed by a test; no test claims a clause that does not exist |
-| `mutate` | `facet mutate …` | the share of deliberate breakages of the changed code that the tests noticed |
+| `mutate` | `facet mutate …` | the share of deliberate breakages of the changed code that the tests noticed; the broken code runs in a copy of the project (`--in-place`: in the project itself) |
 | `neighbours` | `facet run --evidence neighbours -- <tests>` | the tests of neighbouring code ran green after the change |
 | `ui` | `facet ui URL --budget …` | the page is within its budgets |
 | any name | `facet check <name>` | a command you configured under `govern.checks`, or a check from an extension |

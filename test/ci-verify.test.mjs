@@ -210,3 +210,17 @@ test('ci-verify: a run that checked no change gives no level — no git, no comm
     assert.equal(removed.status, 0, removed.stdout);
     assert.match(removed.stdout, /✅ FacetKit — level \*\*L2\*\*[\s\S]*only removes files/);
 });
+
+test('ci-verify: tests that depend on the place of the project pass; the mutants, which run in a copy, are skipped and it says so', () => {
+    const dir = tmp();
+    write(dir, 'package.json', '{}');
+    write(dir, 'src/a.mjs', 'export const a = 1;\n');
+    write(dir, 'place.mjs', `process.exit(process.cwd() === ${JSON.stringify(fs.realpathSync(dir))} ? 0 : 1);\n`);
+    git(dir, 'init', '-q');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'one');
+    write(dir, 'src/a.mjs', 'export const a = 2;\n');
+    const r = spawnSync(process.execPath, [CLI, 'ci-verify', '--test-cmd', 'node place.mjs'], { cwd: dir, encoding: 'utf-8', env: quiet() });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /level \*\*L2\*\*[\s\S]*pass in the project but not in a copy/);
+});
