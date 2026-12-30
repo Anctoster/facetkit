@@ -245,3 +245,47 @@ test('cli: closing a fix at the lower level names each check that does not stand
     commit('four more');
     assert.match(close().stderr, /ran before src\/n1\.mjs, src\/n2\.mjs, src\/n3\.mjs and 1 more changed/);
 });
+
+test('cli: the size of a fix counts removed lines and new files; a baseline its check wrote is not part of it, one the build wrote is', () => {
+    const sized = (prepare, change) => {
+        const { root, f, must, commit } = project({ required: 2, requiredFix: 1 });
+        prepare(root);
+        commit('prepared');
+        must('flow', 'open', 'F1', '--fix', '--brief', 'brief.md');
+        must('flow', 'start', 'red', '--item', 'F1');
+        must('red', 'item', '--item', 'F1');
+        must('flow', 'end', 'red', '--item', 'F1', '--status', 'DONE', '--force');
+        const outside = change(root, 'before');
+        must('flow', 'start', 'build', '--item', 'F1');
+        if (!outside) change(root, 'build');
+        must('flow', 'end', 'build', '--item', 'F1', '--status', 'DONE', '--force');
+        return /needs (L\d)/.exec(f('assure', '--item', 'F1').stdout)[1];
+    };
+    const lines = (n) => Array.from({ length: n }, (_, i) => `export const v${i} = ${i};`).join('\n');
+    const long = (root) => write(root, 'src/long.mjs', `${lines(70)}\n`);
+    assert.equal(sized(long, (root) => void write(root, 'src/long.mjs', '\n')), 'L2', '70 lines removed');
+    assert.equal(sized(long, (root) => void write(root, 'src/long.mjs', `${lines(69)}\n`)), 'L1', 'one line removed from a long file');
+    assert.equal(sized(() => {}, (root) => void write(root, 'src/new.mjs', `${lines(70)}\n`)), 'L2', 'a new file of 70 lines');
+    const baseline = (root) => write(root, 'e2e/baseline.json', JSON.stringify(Array.from({ length: 90 }, (_, i) => i), null, 1));
+    assert.equal(sized(() => {}, (root, when) => {
+        if (when === 'before') baseline(root);
+        else write(root, 'src/F1.mjs', 'export const b = 1;\n');
+        return false;
+    }), 'L1', 'recorded before the build');
+    assert.equal(sized(() => {}, (root, when) => void (when === 'build' && baseline(root))), 'L2', 'the build wrote it');
+});
+
+test('cli: without "required" in the settings an item needs L1', () => {
+    const { f, must } = project({ required: undefined });
+    must('flow', 'open', 'N1', '--route', '', '--force');
+    assert.match(f('assure', '--item', 'N1').stdout, /needs L1/);
+});
+
+test('cli: a fix that grew while it ran keeps the level of any item, though it shrank again', () => {
+    const { root, f, must, start } = project({ required: 2, requiredFix: 1 });
+    start('F1');
+    write(root, 'src/F1.mjs', `${Array.from({ length: 90 }, (_, i) => `export const v${i} = ${i};`).join('\n')}\n`);
+    must('flow', 'next', '--item', 'F1');
+    write(root, 'src/F1.mjs', 'export const b = 1;\n');
+    assert.match(f('assure', '--item', 'F1').stdout, /needs L2/);
+});
