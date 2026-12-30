@@ -1550,7 +1550,12 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const verdictOnItem = judged(item);
             const more = [];
             const needs = requiredOf(item, { why: more });
-            const g = gate(verdictOnItem, { required: Number(opt('level', needs)) });
+            // --level asks for more than the project does, never for less: what is lowered is a rule, by a person, on record (facet waive)
+            const asked = opt('level') === undefined ? 0 : Number(opt('level'));
+            const floor = needs;
+            if (!Number.isInteger(asked) || asked < 0 || asked > 4) fail('flow close: --level is a whole number from 0 to 4');
+            if (opt('level') !== undefined && asked < floor) fail(`flow close: --level ${asked} is below what the project requires (L${floor}) — it can only ask for more. To accept a rule that is not met: facet waive <rule> --item ${item} --reason "…" --by <name>`);
+            const g = gate(verdictOnItem, { required: Math.max(asked, floor) });
             if (!g.allow) fail(`${renderEvaluation(verdictOnItem, g)}\n${more.length ? `\nmore than a fix, so it closes at the level of any item (L${needs}): ${more.join('; ')}\n` : ''}\n\nflow close: the policy is not met. Fix what is listed, or let a person take the decision on record:\n  facet waive <rule> --item ${item} --reason "…" --by <name>`);
             // at the lower level of a fix the policy does not ask for fresh checks (they are L2): what it closes on is said here —
             // every check but the one it leaves for later passed on this content; a baseline a check writes is not content of the fix
