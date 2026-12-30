@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { attribute, costReport, fold, parseTranscript, renderCost, totalTokens, transcriptDir, transcriptFiles } from '../lib/cost.mjs';
 import { compareModels, judge, matrix, observations, renderMatrix, replaySetup, snapshot } from '../lib/evalx.mjs';
-import { DEFAULT_FLOW, FIX_BRIEF, fixBriefProblems, fixSteps, itemState, modelFor, next, resumeCard, statusLines, verdictBlocker } from '../lib/flow.mjs';
+import { DEFAULT_FLOW, FIX_BRIEF, fixBriefProblems, fixSteps, gatesToKeep, itemState, modelFor, next, PAPER, resumeCard, statusLines, verdictBlocker } from '../lib/flow.mjs';
 import { buildAtlas, card, findSymbol, hiddenCoupling, hotspots, pathBetween, stats as atlasStats } from '../lib/atlas.mjs';
 import { boardData, renderBoard } from '../lib/board.mjs';
 import { attest, calibration, DEFAULT_POLICY, digestOf, evaluate, gate, renderEvaluation, renderTrust, trust } from '../lib/govern.mjs';
@@ -1103,7 +1103,13 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     };
     const upcoming = (item) => {
         adaptNow(item);
-        const state = itemState(events(), item);
+        let state = itemState(events(), item);
+        const kept = gatesToKeep(state, events(), { source: sourceNow() });
+        if (kept) {
+            say({ kind: 'step.kept', item, step: kept.id, state: sourceNow(), why: 'returned for its papers only; the sources are what they were at the verdict' });
+            console.log(`${kept.id}: not run again — the return was about the papers and no source changed since the gates passed (state ${String(sourceNow()).slice(0, 12)})\n`);
+            state = itemState(events(), item);
+        }
         const n = next(state, { loadouts: loadouts(), flow: flowDef });
         if (n.action !== 'call') return n;
         const step = state.steps.find((s) => s.id === n.step);
@@ -1361,7 +1367,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         async verdict() {
             const item = theItem();
             const verdict = positional[1];
-            if (!['PASS', 'REWORK'].includes(verdict)) fail('flow verdict: facet flow verdict PASS|REWORK [--fix agent,agent] [--score agent=8,agent=7]');
+            if (!['PASS', 'REWORK'].includes(verdict)) fail('flow verdict: facet flow verdict PASS|REWORK [--fix agent:cause[:step],…] [--score agent=8,agent=7]');
             if (verdict === 'REWORK' && !list(opt('fix')).length) fail('flow verdict: REWORK needs --fix <agent,…> — a rework without an owner is nobody\'s');
             const judgingStep = itemState(events(), item)?.steps.filter((s) => s.verdict && s.status === 'done').at(-1) ?? null;
             const judging = judgingStep?.id ?? null;
@@ -1376,8 +1382,15 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const blocker = verdictBlocker(itemState(events(), item));
             if (blocker && !flag('force')) fail(`flow verdict: ${blocker}`);
             const scores = Object.fromEntries(list(opt('score')).map((s) => [s.split('=')[0], Number(s.split('=')[1])]));
-            const fixes = list(opt('fix')).map((f) => ({ agent: f.split(':')[0], mode: f.split(':')[1] }));
+            const fixes = list(opt('fix')).map((f) => ({ agent: f.split(':')[0], mode: f.split(':')[1] || undefined, step: f.split(':')[2] || undefined }));
+            const route = itemState(events(), item)?.steps ?? [];
             for (const f of fixes) {
+                if (f.step && !route.some((s) => s.id === f.step && s.agent === f.agent)) {
+                    const own = route.filter((s) => s.agent === f.agent && !s.bookkeeping).map((s) => s.id);
+                    if (!flag('from-proof')) fail(`flow verdict: ${f.agent} has no step "${f.step}" on this route${own.length ? ` (its steps: ${own.join(', ')})` : ''}`);
+                    console.log(`note: the proof sends ${f.agent} back to "${f.step}", which is not its step here — all its steps are returned`);
+                    f.step = undefined;
+                }
                 if (f.mode && !MODES.includes(f.mode)) fail(`flow verdict: unknown cause "${f.mode}" (one of: ${MODES.join(', ')})`);
                 if (!f.mode && project.skillint?.requireCause) fail(`flow verdict: name the cause of each fix as --fix ${f.agent}:<cause> (one of: ${MODES.join(', ')})`);
             }
@@ -1388,7 +1401,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 if (h1.length) fail(`flow verdict: PASS rests on OKs without a valid receipt\n${h1.map((p) => `  ✗ ${p.kind} ${p.what} — ${p.fix}`).join('\n')}`);
             }
             checkForceBy();
-            say({ kind: 'verdict', item, verdict, fixes, scores, fromProof: flag('from-proof') || undefined, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined, unmeasured: (!measuredFirst && measureMode !== 'off') || undefined });
+            const paper = verdict === 'REWORK' && fixes.every((f) => PAPER.includes(f.mode));
+            say({ kind: 'verdict', item, verdict, fixes, scores, paper: paper || undefined, state: paper ? (sourceNow() ?? undefined) : undefined, fromProof: flag('from-proof') || undefined, criteria: verdict === 'REWORK' && list(opt('criterion')).length ? list(opt('criterion')) : undefined, forced: (blocker && flag('force')) || undefined, unmeasured: (!measuredFirst && measureMode !== 'off') || undefined });
             if (blocker && flag('force')) forcedByPerson(item, `verdict ${verdict} before the steps were done`);
             // every return names the criteria it is about, and each gets its source step (plan 2.8)
             if (verdict === 'REWORK') for (const id of list(opt('criterion'))) {
