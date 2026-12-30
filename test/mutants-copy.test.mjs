@@ -12,7 +12,8 @@ import { gitInit, tmp, write } from './helpers.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'facet.mjs');
 const TEST = `"${process.execPath}" check.mjs`;
-const copies = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('facet-mutants-'));
+// other test files run at the same time and make copies of their own: only those of this project count, by its folder's name
+const copies = (root) => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('facet-mutants-') && fs.existsSync(path.join(os.tmpdir(), f, path.basename(root))));
 
 // `where()` names the folder the check writes to: broken, it names the folder with the sources
 function project() {
@@ -40,10 +41,9 @@ const status = (root) => spawnSync('git', ['status', '--porcelain'], { cwd: root
 
 test('a mutant that makes the tests rewrite files does it in the copy; the next one starts clean; nothing is left behind', () => {
     const root = project();
-    const before = copies().length;
     const r = probe({ cwd: root, files: ['where.mjs'], test: TEST, max: 10 });
     assert.equal(status(root), '', 'the project is as it was');
-    assert.equal(copies().length, before, 'and the copy is gone');
+    assert.deepEqual(copies(root), [], 'and the copy is gone');
     // both survive: were the files of the first mutant still overwritten, the second would look detected
     assert.deepEqual([r.planned, r.killed, r.survived.length], [2, 0, 2]);
     assert.equal(r.rewrote.length, 1);
