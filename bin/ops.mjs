@@ -35,7 +35,7 @@ import { history as gitHistory } from '../lib/atlas.mjs';
 import { checkDecision, loadDecisions, newDecision, renderDecisionCheck, saveDecision } from '../lib/decisions.mjs';
 import { ADAPT, adapt, adaptationFor, adaptationsOf, escalateFix, FIX_LIMITS, renderAdaptations } from '../lib/adapt.mjs';
 import { approvedCriteria, criteriaHash, criterionOf, gateCriteria, parseCheck, readCriteria, renderProblems } from '../lib/criteria.mjs';
-import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, criteriaStatus, globRe, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
+import { addedLines, approvalCovers, changedSince, contentHashes, CHECK_FILES, checkFileChanges, checkSettings, criteriaStatus, globRe, PLACEHOLDERS, placeholderLines, receiptProblems } from '../lib/handoff.mjs';
 import { blocking, changedSinceStart, checkHandoff, coveredBy, filesForStep, findTemplate, generatedIn, generatedPatterns, listedFiles, renderHandoff, TEMPLATE_OF, workingChanges } from '../lib/handoff.mjs';
 import { DEFAULT_PLANNING, discover, planRoute, renderPlan as renderRoute, stepsOf } from '../lib/planner.mjs';
 import { buildGraph, isTest } from '../lib/seams.mjs';
@@ -459,6 +459,19 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     // boundary (`.work/` excludes `.work/x`, not `.workshop/x`), compared with `/` on every system
     const kitDirs = () => [work, journal].map((d) => path.relative(CWD, d).split(path.sep).join('/')).filter((d) => d && !d.startsWith('..'));
     const notKit = (f) => !kitDirs().some((d) => f === d || f.startsWith(`${d}/`));
+    /** The digest of what package.json says about the checks (lib/handoff.mjs checkSettings); null without one. */
+    const settingsIn = (text) => {
+        const c = text === null ? null : checkSettings(text, { commands: checkNames().map(commandOf).filter(Boolean), kit: !fs.existsSync(path.join(CWD, 'facet.json')) });
+        return c === null ? (text === null ? null : `unread:${sha256(text, 16)}`) : sha256(c, 16);
+    };
+    const settingsNow = () => settingsIn(fs.existsSync(path.join(CWD, 'package.json')) ? fs.readFileSync(path.join(CWD, 'package.json'), 'utf-8') : null);
+    /** Did this step change them? Against its first start; an item started before that was recorded: against the item's base. */
+    const settingsMoved = (item, stepId, mine) => {
+        const first = mine.find((e) => e.kind === 'step.start' && e.step === stepId);
+        if (first?.settings !== undefined) return first.settings !== settingsNow();
+        const was = spawnSync('git', ['show', `${baseOf(item)}:./package.json`], { cwd: CWD, encoding: 'utf-8', maxBuffer: 16 * 1024 * 1024 });
+        return (was.status === 0 ? settingsIn(was.stdout) : null) !== settingsNow();
+    };
     /** H2/H4: what a product-changing step (build, ops) of the item changed itself, and which of it holds checks; null for other steps or outside git. */
     const ownChanges = (item, stepId, mine = ofItem(events(), item)) => {
         if (!['build', 'ops'].includes(stepId) || spawnSync('git', ['rev-parse', '--git-dir'], { cwd: CWD }).status !== 0) return null;
@@ -471,7 +484,10 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             return fs_.filter((f) => notKit(f) && !elsewhere.has(f.normalize('NFC')));
         };
         const changed = mineOnly(files);
-        return { base, changed, checks: checkFileChanges(changed, govern.checkFiles ?? CHECK_FILES) };
+        const checks = checkFileChanges(changed, govern.checkFiles ?? CHECK_FILES);
+        // settings of the kit and scripts of the checks may live in package.json: a change of those is a change of the checks
+        if (changed.includes('package.json') && !checks.includes('package.json') && settingsMoved(item, stepId, mine)) checks.push('package.json');
+        return { base, changed, checks };
     };
     /** The check files a person approved for this step (check-files:<step>) whose content is still the approved one. */
     const seenChecks = (mine, stepId, agent) => {
@@ -603,7 +619,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             // an approval covers the content the person saw, across restarts of the step; a new change needs a new one.
             // An approval recorded before content hashes (no `covers`) counts as before: only after the step's last start
             const lifted = mine.some((e, i) => byPerson(e) && (e.covers ? approvalCovers(e.covers, hashes) : i > since));
-            if (checks.length && !lifted) out.push({ kind: 'H2', what: `${stepId} changed the checks it is judged by: ${checks.slice(0, 5).join(', ')}`, fix: `undo those changes, or a person approves them as they are now: facet approve check-files:${stepId} --by <name> --note "<why>"${govern.territory === 'enforce' ? ` (the same approval lets ${step.agent} change these files under the territories)` : ''}` });
+            if (checks.length && !lifted) out.push({ kind: 'H2', what: `${stepId} changed the checks it is judged by: ${checks.slice(0, 5).map((f) => (f === 'package.json' ? 'package.json (the settings of the kit, or a script the checks run)' : f)).join(', ')}`, fix: `undo those changes, or a person approves them as they are now: facet approve check-files:${stepId} --by <name> --note "<why>"${govern.territory === 'enforce' ? ` (the same approval lets ${step.agent} change these files under the territories)` : ''}` });
             const holes = placeholderLines(addedLines(CWD, changed.filter((f) => !checks.includes(f)), base ?? 'HEAD'), govern.placeholders ?? PLACEHOLDERS);
             for (const h of holes.slice(0, 8)) out.push({ kind: 'H4', what: `${h.file}: "${h.text}"`, fix: 'a placeholder where the work should be — do the work, or end the step BLOCKED and say what is missing' });
         }
@@ -1120,7 +1136,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             checkForceBy();
             // the state of the tree at every start — every step, every attempt, an assist too: what changes from here on,
             // while this step runs, is its own (H2, H4, territory, the handoff's "Files changed"); what was there before is not
-            say({ kind: 'step.start', item, step: stepId, agent: step.agent, mark: markNow(CWD, events()) ?? undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined, left: rules.left, example: rules.example });
+            say({ kind: 'step.start', item, step: stepId, agent: step.agent, mark: markNow(CWD, events()) ?? undefined, settings: ['build', 'ops'].includes(stepId) ? settingsNow() : undefined, run: opt('run') ?? process.env.FACET_RUN ?? undefined, mode: step.mode, model: opt('model', rules.model ?? model ?? undefined), rework: step.rework || undefined, assist: opt('assist'), forced: n.step !== stepId || undefined, facets: rules.facets.length ? rules.facets : undefined, withheld: rules.withheld.length ? rules.withheld : undefined, lessons: rules.lessons?.length ? rules.lessons : undefined, experiments: rules.experiments.length ? rules.experiments : undefined, left: rules.left, example: rules.example });
             if (n.step !== stepId) forcedByPerson(item, `${stepId} started out of turn`);
             if (rules.file) console.log(`rules for this step (give the agent this file instead of its usual one): ${path.relative(CWD, rules.file)}`);
             if (rules.model) console.log(`model for this step, set by an experiment: ${rules.model} — call the agent on it`);

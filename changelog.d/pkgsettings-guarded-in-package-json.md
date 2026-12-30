@@ -1,0 +1,2 @@
+### Fixed
+- **H2 guards the checks when they are set up in `package.json`.** With the settings under `"facetkit"` there, a build step could replace a check command — `"unit": "true"` — and end DONE: only `facet.json` counted as a file of the checks. The same held for any project whose check runs an npm script: the script could be emptied. Now a build or ops step that changes the `facetkit` block, or a script the checks reach (`npm test`, what it calls, its pre and post scripts), is refused until a person approves it. Dependencies and other scripts stay ordinary work.
