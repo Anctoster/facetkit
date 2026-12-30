@@ -77,3 +77,29 @@ test('cli: with the settings in facet.json a script the checks run is guarded as
     edit((p) => { p.scripts.test = 'true'; });
     assert.match(end().stderr, /H2 build changed the checks[^\n]*package\.json/);
 });
+
+test('cli: a setting that is no command counts too — in the block that is in use', () => {
+    const own = project();
+    own.edit((p) => { p.facetkit.govern.required = 0; });
+    assert.match(own.end().stderr, /H2/);
+    const other = project(true);
+    other.edit((p) => { p.facetkit = { govern: { required: 0 } }; });
+    assert.doesNotMatch(other.end().stderr, /H2/, 'facet.json is in use: the block in package.json is read by nobody');
+});
+
+test('cli: a step started before this was recorded is compared with the commit its item opened on', () => {
+    const { root, edit, end } = project();
+    const dir = path.join(root, '.facet', 'journal');
+    let stripped = 0;
+    for (const name of fs.readdirSync(dir)) {
+        const file = path.join(dir, name);
+        const text = fs.readFileSync(file, 'utf-8');
+        const old = text.replace(/"settings":"[^"]*",?/g, () => (stripped++, ''));
+        if (old !== text) fs.writeFileSync(file, old);
+    }
+    assert.equal(stripped, 1);
+    edit((p) => { p.dependencies = { x: '1' }; });
+    assert.doesNotMatch(end().stderr, /H2/);
+    edit((p) => { p.scripts.unit = 'true'; });
+    assert.match(end().stderr, /H2 build changed the checks[^\n]*package\.json/);
+});
