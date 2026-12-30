@@ -395,6 +395,15 @@ A defect is often found after the build: by a gate, by a check, by the person's 
 - The step runs in REWORK mode. The gates and the proof run again, and so do green and the commit when they were already done. An owner action that is a run of a check is asked again, because it was of the product as it was.
 - After `rework.max` returns (2) a person decides, with `--by`.
 
+### A return for the papers only
+
+When the inspector finds the work right and its documents wrong — a stale handoff, a claim without evidence, documentation that drifted — running everything again proves nothing new. Two things keep such a return short:
+
+- **The fix names the step:** `agent:cause:step`, as in `spec-falsifier:stale-handoff:spec`. Only that step runs again. Without a step, every step of that agent does, as before.
+- **The gates stand** when every fix has a cause of that kind (`stale-handoff`, `unverified-claim`, `doc-drift`, `handoff-format`) *and* the sources are byte for byte what they were at the verdict. The second is measured, not promised: one changed file, and the gates run. It is recorded as `step.kept`, with the state.
+
+The proof always runs again, and the return counts as one, in the limit of cycles too; `facet pilot report` tells the two kinds apart (`returns`). The state covers sources, not ignored folders: a gate that looks at a build in `dist/` builds it itself.
+
 A `proof.md` left from an earlier round is not taken for the verdict of a new one.
 
 When a helper asks the person a question while it helps a blocked step, `facet flow answer <step> --redo --text "…"` gives the answer to the helper. Without `--redo` the blocked step itself runs again.
