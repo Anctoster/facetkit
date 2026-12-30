@@ -1009,7 +1009,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
         return changedAndNew(CWD, base).filter((f) => all.has(f));
     };
     const planOf = (files) => {
-        if (!files.length) return null;
+        if (!files.length) return null; // nothing changed: nothing to plan
         try {
             return planRoute(files, { graph: graphNow(), owners: project.owners ?? readJson(path.resolve(CWD, 'owners.json'), null), flow: flowDef, planning: { ...DEFAULT_PLANNING, ...(project.planning ?? {}) } });
         } catch {
@@ -1027,7 +1027,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const ev = last.get(name);
             if (!ev) return [{ name, why: 'was not run' }];
             if (!ev.ok) return [{ name, why: 'fails' }];
-            if (!ev.state || ev.state === sourceNow()) return [];
+            if (!ev.state) return [{ name, why: 'does not say what content it ran on' }];
+            if (ev.state === sourceNow()) return [];
             const then = readJson(snapshotFile(item, ev.state), null);
             if (!then) return [{ name, why: 'ran on another state of the sources' }];
             const res = coversOf(name).map(globRe);

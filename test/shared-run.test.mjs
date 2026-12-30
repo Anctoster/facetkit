@@ -208,3 +208,40 @@ test('cli: a fix changed after its verdict does not close at the lower level on 
     write(root, 'e2e/baseline.json', '["F1"]');
     must('flow', 'close', '--item', 'F1');
 });
+
+test('cli: closing a fix at the lower level names each check that does not stand: never run, failing, of unknown or lost content', () => {
+    const { root, f, must, commit, start } = project({ required: 2, requiredFix: 1 });
+    start('F1');
+    must('flow', 'judge', '--item', 'F1');
+    must('flow', 'start', 'commit', '--item', 'F1');
+    commit('F1');
+    must('flow', 'end', 'commit', '--item', 'F1', '--status', 'DONE', '--force');
+    const conf = JSON.parse(fs.readFileSync(path.join(root, 'facet.json'), 'utf-8'));
+    const close = () => f('flow', 'close', '--item', 'F1');
+    // a check registered later was never run on this fix
+    conf.fix = { maxFiles: 9 };
+    conf.govern.checks.late = 'node -e 0';
+    write(root, 'facet.json', JSON.stringify(conf));
+    commit('conf');
+    assert.match(close().stderr, /late was not run/);
+    // and one that fails is not a check that stands
+    conf.govern.checks.late = 'node -e "process.exit(1)"';
+    write(root, 'facet.json', JSON.stringify(conf));
+    commit('conf 2');
+    f('check', 'late', '--item', 'F1');
+    assert.match(close().stderr, /late fails/);
+    conf.govern.checks.late = 'node -e 0';
+    write(root, 'facet.json', JSON.stringify(conf));
+    commit('conf 3');
+    must('check', '--item', 'F1');
+    // the record of what the checks ran on is gone and the content moved on
+    fs.rmSync(path.join(root, '.work', 'F1', 'states'), { recursive: true, force: true });
+    write(root, 'src/a.mjs', 'export const a = 5;\n');
+    commit('more');
+    assert.match(close().stderr, /ran on another state of the sources/);
+    must('check', '--item', 'F1');
+    // four changed files are named three at a time
+    for (const n of [1, 2, 3, 4]) write(root, `src/n${n}.mjs`, `export const n = ${n};\n`);
+    commit('four more');
+    assert.match(close().stderr, /ran before src\/n1\.mjs, src\/n2\.mjs, src\/n3\.mjs and 1 more changed/);
+});
