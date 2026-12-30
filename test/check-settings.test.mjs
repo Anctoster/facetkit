@@ -88,7 +88,7 @@ test('cli: a setting that is no command counts too — in the block that is in u
 });
 
 test('cli: a step started before this was recorded is compared with the commit its item opened on', () => {
-    const { root, edit, end } = project();
+    const { root, f, edit, end } = project();
     const dir = path.join(root, '.facet', 'journal');
     let stripped = 0;
     for (const name of fs.readdirSync(dir)) {
@@ -100,6 +100,7 @@ test('cli: a step started before this was recorded is compared with the commit i
     assert.equal(stripped, 1);
     edit((p) => { p.dependencies = { x: '1' }; });
     assert.doesNotMatch(end().stderr, /H2/);
+    f('flow', 'start', 'build', '--force');
     edit((p) => { p.scripts.unit = 'true'; });
     assert.match(end().stderr, /H2 build changed the checks[^\n]*package\.json/);
 });
