@@ -3072,12 +3072,20 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const keep = path.join(work, 'canary.json');
             if (mode === 'run') {
                 const files = list(opt('files'));
-                if (!files.length || !opt('test')) fail('canary run: facet canary run --files a,b --test "CMD" [--max 5] [--guard tests]');
+                if (!files.length || !opt('test')) fail('canary run: facet canary run --files a,b --test "CMD" [--max 5] [--guard tests] [--record]');
                 const r = probe({ cwd: CWD, inPlace: flag('in-place'), files, test: opt('test'), max: Number(opt('max', 5)), timeoutSec: Number(opt('timeout', 120)), maxMinutes: Number(opt('max-minutes', 10)), env: commandEnv() });
                 if (r.baseline !== 'green') fail(`canary: ${r.message}`, 2);
-                for (let i = 0; i < r.killed; i++) say({ kind: 'canary', guard: opt('guard', 'tests'), caught: true });
-                for (const m of r.survived) say({ kind: 'canary', guard: opt('guard', 'tests'), caught: false, where: `${m.file}:${m.line}` });
+                // as facet mutate: a record belongs to an open item; outside one it is kept only when asked for
+                const open = openItems(events(), me);
+                const given = opt('item', process.env.FACET_ITEM);
+                const keeps = flag('record') || (given ? openItems(events()).includes(given) : open.length === 1);
+                if (keeps) {
+                    for (let i = 0; i < r.killed; i++) say({ kind: 'canary', guard: opt('guard', 'tests'), caught: true });
+                    for (const m of r.survived) say({ kind: 'canary', guard: opt('guard', 'tests'), caught: false, where: `${m.file}:${m.line}` });
+                }
                 console.log(`planted ${r.planned} defect(s): ${opt('guard', 'tests')} caught ${r.killed}, missed ${r.survived.length}`);
+                for (const m of r.survived) console.log(`  MISSED ${m.file}:${m.line} [${m.op}]  ${m.before}  →  ${m.after}`);
+                if (!keeps) console.log('nothing recorded: no open item (--record keeps the result, for facet trust)');
             } else if (mode === 'plant') {
                 if (fs.existsSync(keep) && fs.readFileSync(keep, 'utf-8').trim()) fail('canary plant: a canary is already planted — reveal it first');
                 const { picked } = planMutants(CWD, list(opt('files')), { max: 40 });
