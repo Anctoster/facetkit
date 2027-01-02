@@ -41,3 +41,18 @@ test('--record keeps the result; so does an open item', () => {
     run(root);
     assert.equal(canaries(root), 2);
 });
+
+test('the record says which planted defects were caught and which were missed', () => {
+    const root = project();
+    write(root, 'b.mjs', 'export const b = true;\nexport const c = true;\n');
+    write(root, 't.mjs', "import './a.mjs'; import { b, c } from './b.mjs'; process.exit(b && c ? 0 : 1);\n");
+    const r = facet(root, 'canary', 'run', '--files', 'a.mjs,b.mjs', '--test', `"${process.execPath}" t.mjs`, '--record');
+    assert.match(r.stdout, /caught 2, missed 1/);
+    const said = fs.readFileSync(path.join(root, '.work', 'journal.jsonl'), 'utf-8').split('\n').filter((l) => l.includes('"canary"')).map((l) => JSON.parse(l));
+    assert.deepEqual(said.map((e) => [e.caught, e.where]), [[true, undefined], [true, undefined], [false, 'a.mjs:1']]);
+});
+
+test('without files or without a test command nothing is planted', () => {
+    const root = project();
+    for (const a of [['--files', 'a.mjs'], ['--test', 'true']]) assert.match(facet(root, 'canary', 'run', ...a).stderr, /^canary run: facet canary run --files/);
+});

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { probe } from '../lib/mutaprobe.mjs';
+import { mutantLimit, probe } from '../lib/mutaprobe.mjs';
 import { gitInit, tmp, write } from './helpers.mjs';
 
 const NODE = `"${process.execPath}"`;
@@ -32,4 +32,8 @@ test('with time enough the same tests are green and the mutants run', () => {
 test('ci-verify gives the tests the minutes of its run, not the 120 s of one mutant', () => {
     const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'ci-verify.mjs'), 'utf-8');
     assert.match(src, /probe\(\{[^}]*timeoutSec: maxMinutes \* 60/);
+});
+
+test('a mutant gets three times the unbroken run, at least 120 s, never more than the limit', () => {
+    assert.deepEqual([[1000, 600], [100000, 600], [300000, 600], [1000, 30]].map(([ms, max]) => mutantLimit(ms, max)), [120, 300, 600, 30]);
 });
