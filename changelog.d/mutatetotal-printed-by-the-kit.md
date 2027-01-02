@@ -1,0 +1,2 @@
+### Added
+- **`facet mutate` prints the total.** An agent that probed several files with different tests added the results up by hand and got it wrong. Several `--files … --test …` pairs in one command now give one `TOTAL:` line: the share of the mutants that ran, with those that did not count (declared equivalent, did not load, not executed) named beside it. A part whose tests are not green gives no total, and a file in two parts is refused.
