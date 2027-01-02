@@ -10,6 +10,7 @@
 //   facet ledger [--item ID]                         what the item has cost so far; exit 3 over a cap
 //   facet capsule seal|verify HANDOFF.md             hash-anchored references
 //   facet mutate --files a,b --test "CMD"            mutation probe (false-positive detector)
+//   facet red "CMD"                                  is the test seen failing before the fix; needs no item, writes nothing
 //   facet seams [--changed a,b | --ref HEAD]         neighbours of a slice in the import graph
 //   facet receipt add|check|list ...                 documentation receipts
 //   facet ui URL [--budget k=v,...]                  browser evidence digest

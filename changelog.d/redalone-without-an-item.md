@@ -1,0 +1,2 @@
+### Added
+- **`facet red "<command>"` works by itself.** It needed an open item and a registered check, so a failing test could not be shown outside the full flow. It now runs any command, or a registered check while no item is open, shows why it failed, and answers with its exit code: 0 it fails, 1 it passes, 2 it could not tell (out of time, or the command could not run). Nothing is written to the project. In an open item `facet red <check>` records the receipt as before.
