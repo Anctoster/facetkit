@@ -70,6 +70,8 @@ Wyjścia: `level` (`L0`–`L4`) i `passed` (`true`/`false`). Pełny wynik jest w
 | L2 | testy przechodzą |
 | L3 | testy zauważyły co najmniej 80 % celowych uszkodzeń zmienionych wierszy |
 
+Gdy testy przechodzą, ale zauważają mniej niż 80 % uszkodzeń, nagłówek brzmi **⚠️ the tests pass but notice too little**, a nie ✅, i przebieg ma ostrzeżenie. Przy `min-level: L2` nadal przechodzi; ustaw `L3`, aby nie przechodził.
+
 Zmiana bez kodu źródłowego — dokumentacja, konfiguracja, workflow — nie ma czego mutować: sonda pokazuje **➖ not needed**, a poziom kończy się na L2.
 
 Ten poziom opisuje jeden przebieg CI. Nie jest podpisany i nie jest pakietem dowodowym.

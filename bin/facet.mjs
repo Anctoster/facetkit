@@ -337,6 +337,8 @@ const commands = {
         const runLine = e.GITHUB_RUN_ID ? `${e.GITHUB_WORKFLOW ?? 'workflow'} · run ${e.GITHUB_RUN_ID} · ${String(e.GITHUB_SHA ?? '').slice(0, 7)}` : null;
         const markdown = renderPrReport({ itemId: r.itemId, level: r.level, minLevel: r.minLevel, passed: r.passed, mode: r.mode, base: r.base, checks: r.checks, nothing: r.nothing, reportFile: out, run: runLine });
         console.log(markdown);
+        // the run stays green on GitHub when the level is reached: an annotation shows there what the heading says
+        if (e.GITHUB_ACTIONS === 'true' && r.passed && r.checks.mutate?.status === 'WARN') console.log('::warning title=FacetKit::The tests pass but notice too little: see the mutation probe in the report');
         if (e.GITHUB_STEP_SUMMARY) fs.appendFileSync(e.GITHUB_STEP_SUMMARY, `${markdown}\n`);
         if (e.GITHUB_OUTPUT) fs.appendFileSync(e.GITHUB_OUTPUT, `level=${r.level}\npassed=${r.passed}\n`);
         if (flag('post-pr')) {
