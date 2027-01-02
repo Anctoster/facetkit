@@ -121,4 +121,4 @@ git fetch origin main                              # with full history (no --dep
 npx --yes facetkit ci-verify --base "$(git merge-base origin/main HEAD)" --min-level L2 --test-cmd "npm test"
 ```
 
-It exits 0 when the level is reached and no check failed, writes `facetkit-report.json`, and prints the report as Markdown.
+It exits 0 when the level is reached and no check failed, and prints the report as Markdown. `--out FILE` also writes the full result as JSON; without it nothing is written to the project.

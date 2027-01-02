@@ -331,8 +331,8 @@ const commands = {
         } catch (error) {
             fail(`ci-verify: ${error.message}`);
         }
-        const out = opt('out', 'facetkit-report.json');
-        fs.writeFileSync(path.resolve(CWD, out), `${JSON.stringify(r, null, 2)}\n`);
+        const out = opt('out'); // a file only when asked for: the GitHub Action does, to keep it as an artifact
+        if (out) fs.writeFileSync(path.resolve(CWD, out), `${JSON.stringify(r, null, 2)}\n`);
         const e = process.env;
         const runLine = e.GITHUB_RUN_ID ? `${e.GITHUB_WORKFLOW ?? 'workflow'} · run ${e.GITHUB_RUN_ID} · ${String(e.GITHUB_SHA ?? '').slice(0, 7)}` : null;
         const markdown = renderPrReport({ itemId: r.itemId, level: r.level, minLevel: r.minLevel, passed: r.passed, mode: r.mode, base: r.base, checks: r.checks, nothing: r.nothing, reportFile: out, run: runLine });

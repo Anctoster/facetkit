@@ -121,4 +121,4 @@ git fetch origin main                              # z pełną historią (bez --
 npx --yes facetkit ci-verify --base "$(git merge-base origin/main HEAD)" --min-level L2 --test-cmd "npm test"
 ```
 
-Kończy się kodem 0, gdy poziom został osiągnięty i żadna kontrola nie zawiodła, zapisuje `facetkit-report.json` i drukuje raport w Markdownie.
+Kończy się kodem 0, gdy poziom został osiągnięty i żadna kontrola nie zawiodła, i drukuje raport w Markdownie. `--out PLIK` zapisuje też pełny wynik jako JSON; bez tego nic nie jest zapisywane w projekcie.
