@@ -2,6 +2,8 @@
 
 [🇬🇧 English] | [🇵🇱 Polski](quick-start.pl.md) · Next: [Project integration](project-integration.md) → [GitHub integration](github-integration.md)
 
+One task, one agent and no process around it: [the light setup](light-setup.md).
+
 Ten minutes, your own code, no agents and no configuration. You will see what FacetKit measures before you decide how much of it you want.
 
 You need Node.js 20 or newer and a git repository. FacetKit itself has no dependencies.
