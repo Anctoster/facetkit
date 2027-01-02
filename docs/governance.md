@@ -258,7 +258,7 @@ A domain item is then proven on the files its domain declares, not on the git tr
 It also answers the question a PASS depends on — *do the guards catch anything?* — by experiment:
 
 ```bash
-facet canary run --files src/price.ts --test "npm test -- price"     # tests as the guard
+facet canary run --files src/price.ts --test "npm test -- price" --record     # tests as the guard; --record keeps the result outside an open item
 facet canary plant --files src/price.ts                              # then run an agent guard as usual…
 facet canary reveal --guard proof-inspector --caught yes             # …and record whether it noticed
 ```
