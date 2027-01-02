@@ -29,7 +29,7 @@ Node 20 or newer is enough; there is nothing to install. Below, `facet` stands f
 
 ## What to tell the agent
 
-> Work alone, without other agents, until the review. Before the code, write a test for each scenario of the task and show it failing with `facet red "<command>"`. Write the code. Run the project's checks. Run `facet mutate` once over all changed source files, each group with its narrowest tests; strengthen the tests where a mutant survived, and run it again. Then ask one fresh agent for a review, giving it the task, the diff and the check commands only. Fix what it found and run the checks again. Ask the owner only about the product, never about the kit. Start the report with what was **not** checked, then what was done, then the `TOTAL:` line as printed.
+> Work alone, without other agents, until the review. Before the code, write a test for each scenario of the task and show it failing with `facet red "<command>"`. Write the code. Run the project's checks. If the change touches a screen, open that screen as a visitor and list what looks odd, even if it is old; report it, do not fix it. Run `facet mutate` once over all changed source files, each group with its narrowest tests; strengthen the tests where a mutant survived, and run it again. Then ask one fresh agent for a review, giving it the task, the diff and the check commands only. Fix what it found and run the checks again. Ask the owner only about the product, never about the kit. Start the report with what was **not** checked, then what was done, then the `TOTAL:` line as printed.
 
 ## Before the first run
 
