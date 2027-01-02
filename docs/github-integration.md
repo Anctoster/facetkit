@@ -70,6 +70,8 @@ Outputs: `level` (`L0`–`L4`) and `passed` (`true`/`false`). The full result is
 | L2 | the tests pass |
 | L3 | at least 80 % of deliberate breakages of the changed lines were noticed by the tests |
 
+When the tests pass but notice fewer than 80 % of the breakages, the heading is **⚠️ the tests pass but notice too little**, not ✅, and the run carries a warning. It still passes at `min-level: L2`; set `L3` to make it fail.
+
 A change with no source code — documentation, configuration, a workflow — has nothing to mutate: the probe shows **➖ not needed** and the level stops at L2.
 
 This level describes one CI run. It is not signed and it is not a proof pack.
