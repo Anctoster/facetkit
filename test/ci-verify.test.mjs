@@ -108,7 +108,7 @@ function project(testBody) {
 }
 const verify = (dir, base, extra = []) => {
     const out = path.join(dir, 'gh-output.txt');
-    const r = spawnSync(process.execPath, [CLI, 'ci-verify', '--base', base, '--item', 'T-1', '--test-cmd', `"${process.execPath}" --test test/price.test.mjs`, ...extra], { cwd: dir, encoding: 'utf-8', env: quiet({ GITHUB_OUTPUT: out }) });
+    const r = spawnSync(process.execPath, [CLI, 'ci-verify', '--out', 'facetkit-report.json', '--base', base, '--item', 'T-1', '--test-cmd', `"${process.execPath}" --test test/price.test.mjs`, ...extra], { cwd: dir, encoding: 'utf-8', env: quiet({ GITHUB_OUTPUT: out }) });
     return { ...r, report: JSON.parse(fs.readFileSync(path.join(dir, 'facetkit-report.json'), 'utf-8')), output: fs.existsSync(out) ? fs.readFileSync(out, 'utf-8') : '' };
 };
 
@@ -140,19 +140,19 @@ test('ci-verify: with the item in the project journal the level comes from the j
     const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: 'utf-8', env: quiet() });
     assert.equal(cli('init', '--minimal').status, 0);
     assert.equal(cli('flow', 'open', 'ITEM-1').status, 0);
-    const v = spawnSync(process.execPath, [CLI, 'ci-verify', '--base', base, '--item', 'ITEM-1', '--min-level', 'L0'], { cwd: dir, encoding: 'utf-8', env: quiet() });
+    const v = spawnSync(process.execPath, [CLI, 'ci-verify', '--out', 'facetkit-report.json', '--base', base, '--item', 'ITEM-1', '--min-level', 'L0'], { cwd: dir, encoding: 'utf-8', env: quiet() });
     const report = JSON.parse(fs.readFileSync(path.join(dir, 'facetkit-report.json'), 'utf-8'));
     assert.equal(report.mode, 'journal', v.stdout + v.stderr);
     assert.equal(report.checks.journal.status, 'PASS');
     assert.equal(report.level, 'L0', 'an item with no verdict proves nothing yet');
     assert.equal(report.checks.proof.status, 'SKIPPED');
     assert.equal(v.status, 0);
-    const strict = spawnSync(process.execPath, [CLI, 'ci-verify', '--base', base, '--item', 'ITEM-1'], { cwd: dir, encoding: 'utf-8', env: quiet() });
+    const strict = spawnSync(process.execPath, [CLI, 'ci-verify', '--out', 'facetkit-report.json', '--base', base, '--item', 'ITEM-1'], { cwd: dir, encoding: 'utf-8', env: quiet() });
     assert.equal(strict.status, 1, 'L0 does not meet the default L2');
 });
 
 test('ci-verify: the mutant count and the time limit must be whole numbers', () => {
-    const r = spawnSync(process.execPath, [CLI, 'ci-verify', '--max', 'abc'], { cwd: tmp(), encoding: 'utf-8', env: quiet() });
+    const r = spawnSync(process.execPath, [CLI, 'ci-verify', '--out', 'facetkit-report.json', '--max', 'abc'], { cwd: tmp(), encoding: 'utf-8', env: quiet() });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /--max must be a whole number/);
 });
@@ -178,7 +178,7 @@ test('ci-verify: a run that checked no change gives no level — no git, no comm
     write(dir, 'package.json', '{}');
     write(dir, 'src/a.mjs', 'export const a = 1;\n');
     write(dir, 'src/old.mjs', 'export const old = 1;\n');
-    const run = (env = {}, ...extra) => spawnSync(process.execPath, [CLI, 'ci-verify', '--test-cmd', 'node -e 0', ...extra], { cwd: dir, encoding: 'utf-8', env: quiet(env) });
+    const run = (env = {}, ...extra) => spawnSync(process.execPath, [CLI, 'ci-verify', '--out', 'facetkit-report.json', '--test-cmd', 'node -e 0', ...extra], { cwd: dir, encoding: 'utf-8', env: quiet(env) });
     const json = () => JSON.parse(fs.readFileSync(path.join(dir, 'facetkit-report.json'), 'utf-8'));
 
     const noGit = run();
@@ -220,7 +220,7 @@ test('ci-verify: tests that depend on the place of the project pass; the mutants
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', 'one');
     write(dir, 'src/a.mjs', 'export const a = 2;\n');
-    const r = spawnSync(process.execPath, [CLI, 'ci-verify', '--test-cmd', 'node place.mjs'], { cwd: dir, encoding: 'utf-8', env: quiet() });
+    const r = spawnSync(process.execPath, [CLI, 'ci-verify', '--out', 'facetkit-report.json', '--test-cmd', 'node place.mjs'], { cwd: dir, encoding: 'utf-8', env: quiet() });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /level \*\*L2\*\*[\s\S]*pass in the project but not in a copy/);
 });
