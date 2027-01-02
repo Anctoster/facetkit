@@ -3086,6 +3086,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
                 console.log(`planted ${r.planned} defect(s): ${opt('guard', 'tests')} caught ${r.killed}, missed ${r.survived.length}`);
                 for (const m of r.survived) console.log(`  MISSED ${m.file}:${m.line} [${m.op}]  ${m.before}  →  ${m.after}`);
                 if (!keeps) console.log('nothing recorded: no open item (--record keeps the result, for facet trust)');
+                if (r.survived.length) process.exitCode = 1; // as facet mutate
             } else if (mode === 'plant') {
                 if (fs.existsSync(keep) && fs.readFileSync(keep, 'utf-8').trim()) fail('canary plant: a canary is already planted — reveal it first');
                 const { picked } = planMutants(CWD, list(opt('files')), { max: 40 });
