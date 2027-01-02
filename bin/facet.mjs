@@ -10,6 +10,7 @@
 //   facet ledger [--item ID]                         what the item has cost so far; exit 3 over a cap
 //   facet capsule seal|verify HANDOFF.md             hash-anchored references
 //   facet mutate --files a,b --test "CMD"            mutation probe (false-positive detector)
+//   facet red "CMD"                                  is the test seen failing before the fix; needs no item, writes nothing
 //   facet seams [--changed a,b | --ref HEAD]         neighbours of a slice in the import graph
 //   facet receipt add|check|list ...                 documentation receipts
 //   facet ui URL [--budget k=v,...]                  browser evidence digest
@@ -380,8 +381,8 @@ if (!process.env.CI && command && commands[command] && project.usage !== false &
     } catch { /* a read-only folder keeps no count */ }
 }
 
-// every use of a tool inside an item leaves a line in its ledger: that is how adherence to a rule is seen
-if (item && command && !['flow', 'run', 'ledger', 'ci-verify'].includes(command)) { // ci-verify is a CI run, not an agent's use of a tool
+// every use of a tool inside an item leaves a line in its ledger: that is how adherence to a rule is seen; FACET_ITEM=none: no item
+if (item && item !== 'none' && command && !['flow', 'run', 'ledger', 'ci-verify'].includes(command)) { // ci-verify is a CI run, not an agent's use of a tool
     fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });
     fs.appendFileSync(ledgerFile, `${JSON.stringify({ at: new Date().toISOString(), kind: 'tool', cmd: [command, positional[0]].filter(Boolean).join(' ') })}\n`);
 }

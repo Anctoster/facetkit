@@ -147,6 +147,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const theItem = (required = true) => {
         const open = openItems(events(), me);
         const item = opt('item', process.env.FACET_ITEM) ?? (open.length === 1 ? open[0] : null);
+        // FACET_ITEM=none: the tools by themselves in a project that has open items — none of them is meant
+        if (item === 'none') return required ? fail('FACET_ITEM=none says no item is meant, and this command needs one: pass --item, or unset it', 2) : null;
         if (!item && required) fail(open.length ? `several items are open (${open.join(', ')}): pass --item` : 'no open item: facet plan next, then facet flow open ITEM', 2);
         return item;
     };
@@ -2123,10 +2125,28 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             say({ kind: 'owner.done', item, action: id, by: opt('by'), note: `ran ${a.check}: exit 0`, mark: markNow(CWD, events()) ?? undefined });
             console.log(`${item}: ${id} done by ${opt('by')}\n\n${describe(upcoming(item))}`);
         },
-        /** red <check> [--item ID]: the red receipt (field report 37) — a registered check seen failing before the build; the judge of a fix runs it again. */
+        /**
+         * red "<command>" [--timeout S]: is the command seen failing before the fix? exit 0: it fails · 1: it passes · 2: it could not tell. Writes nothing.
+         * red <check> [--item ID]: in an open item, the red receipt (field report 37) — a registered check seen failing before the build; the judge of a fix runs it again.
+         */
         async red() {
-            const item = theItem();
             const name = positional[0];
+            const registered = checkNames().includes(name);
+            // a whole command, or a registered check while no item is open: the check by itself. Nothing is written — no journal, no log
+            if (name && !opt('item') && (/\s/.test(name) || process.env.FACET_ITEM === 'none' || (!process.env.FACET_ITEM && !openItems(events(), me).length))) {
+                if (positional.length > 1) fail(`red: one command, in quotes: facet red "${positional.join(' ')}"`, 2);
+                const cmd = registered ? commandOf(name) : name;
+                if (!cmd) fail(`red: the check "${name}" has no command of its own — it needs an open item`, 2);
+                const limit = Number(opt('timeout', (registered && govern.checks[name]?.timeout) || 600));
+                const r = await run(cmd, { cwd: CWD, env: commandEnv(), timeoutSec: limit });
+                console.log(r.text);
+                if (r.exit === 124) fail(`red: NOT SHOWN — out of time after ${limit} s, which is not a failure for the right reason (--timeout S)`, 2);
+                if (r.exit === 126 || r.exit === 127) fail('red: NOT SHOWN — the command itself could not be run', 2);
+                if (r.exit === 0) fail('red: NOT SHOWN — it passes, so it does not show the defect yet', 1);
+                console.log(`red: FAILS (exit ${r.exit}) before the fix. Read the reason above: a typo in the test, a missing file or "no tests found" fails too. Nothing was recorded.`);
+                return;
+            }
+            const item = theItem();
             if (!name || !checkNames().includes(name)) fail(`red: name a registered check that shows the defect (known: ${checkNames().join(', ') || 'none — configure govern.checks'})`);
             const state = itemState(events(), item);
             if (state?.steps.some((s) => s.id === 'build' && s.attempts > 0)) fail('red: the build has already started — a red seen now could be the build\'s own; it is recorded before the build');
