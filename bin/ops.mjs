@@ -147,6 +147,8 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
     const theItem = (required = true) => {
         const open = openItems(events(), me);
         const item = opt('item', process.env.FACET_ITEM) ?? (open.length === 1 ? open[0] : null);
+        // FACET_ITEM=none: the tools by themselves in a project that has open items — none of them is meant
+        if (item === 'none') return required ? fail('FACET_ITEM=none says no item is meant, and this command needs one: pass --item, or unset it', 2) : null;
         if (!item && required) fail(open.length ? `several items are open (${open.join(', ')}): pass --item` : 'no open item: facet plan next, then facet flow open ITEM', 2);
         return item;
     };
@@ -2131,7 +2133,7 @@ export function opsCommands({ CWD, KIT = null, project, opt, opts = () => [], fl
             const name = positional[0];
             const registered = checkNames().includes(name);
             // a whole command, or a registered check while no item is open: the check by itself. Nothing is written — no journal, no log
-            if (name && !opt('item') && (/\s/.test(name) || (!openItems(events(), me).length && !process.env.FACET_ITEM))) {
+            if (name && !opt('item') && (/\s/.test(name) || process.env.FACET_ITEM === 'none' || (!process.env.FACET_ITEM && !openItems(events(), me).length))) {
                 if (positional.length > 1) fail(`red: one command, in quotes: facet red "${positional.join(' ')}"`, 2);
                 const cmd = registered ? commandOf(name) : name;
                 if (!cmd) fail(`red: the check "${name}" has no command of its own — it needs an open item`, 2);

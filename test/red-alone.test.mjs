@@ -61,3 +61,21 @@ test('a registered check runs by its name without an item; in an open item it is
     assert.match(facet(root, 'red', 'unit').stdout, /red receipt: unit fails before the fix/);
     assert.notEqual(journal(), opened);
 });
+
+test('FACET_ITEM=none: in a project with an open item the tools work by themselves and leave nothing; a command that needs an item says so', () => {
+    const root = project({ journal: '.facet/journal', govern: { checks: { unit: `${NODE} red.mjs` } } });
+    write(root, 'a.mjs', 'export const on = true;\n');
+    assert.equal(facet(root, 'flow', 'open', 'A', '--route', '', '--force').status, 0);
+    const before = listing(root);
+    const sizes = () => listing(root).map((f) => fs.statSync(path.join(root, f))).filter((s) => s.isFile()).map((s) => s.size);
+    const was = sizes();
+    const none = (...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: root, encoding: 'utf-8', env: { ...env, FACET_ITEM: 'none' } });
+    assert.match(none('red', 'unit').stdout, /red: FAILS/);
+    assert.match(none('red', `${NODE} red.mjs`).stdout, /red: FAILS/);
+    assert.match(none('mutate', '--files', 'a.mjs', '--test', `${NODE} green.mjs`).stdout, /survived 1/);
+    assert.deepEqual(listing(root), before);
+    assert.deepEqual(sizes(), was);
+    const r = none('check', 'unit');
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /FACET_ITEM=none says no item is meant/);
+});
