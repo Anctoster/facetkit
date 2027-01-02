@@ -28,9 +28,20 @@ const canaries = (root) => {
 test('outside an item canary run says what was missed and leaves nothing', () => {
     const root = project();
     const r = run(root);
-    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.status, 1, r.stderr);
     assert.match(r.stdout, /caught 0, missed 1[\s\S]*MISSED a\.mjs:1[\s\S]*nothing recorded/);
     assert.equal(status(root), '');
+});
+
+test('the exit code says whether a planted defect was missed', () => {
+    const root = project();
+    write(root, 't.mjs', "import { on } from './a.mjs'; process.exit(on ? 0 : 1);\n");
+    const r = run(root);
+    assert.match(r.stdout, /caught 1, missed 0/);
+    assert.equal(r.status, 0);
+    assert.equal(run(root, '--record').status, 0);
+    write(root, 't.mjs', "import './a.mjs';\n");
+    assert.equal(run(root, '--record').status, 1);
 });
 
 test('--record keeps the result; so does an open item', () => {
