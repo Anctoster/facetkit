@@ -64,3 +64,25 @@ test('what did not count is named beside the share, never in it', () => {
     assert.equal(renderTotal(t), 'TOTAL: 42 of 48 noticed (87 %) · not counted: 2 declared equivalent, 2 did not load, 2 not executed, time limit · a sample: 54 of 64 possible (--max)');
     assert.match(renderTotal(totalOf([one({})])), /no mutant ran — this says nothing/);
 });
+
+test('each of several parts is headed by its files and its tests and gives its own counts; one part has no heading', () => {
+    const root = project();
+    const two = mutate(root, ...A, ...B).stdout;
+    assert.match(two, /\na\.mjs — .*ta\.mjs\nmutants: 1 of 1 possible · detected 1 · survived 0 [\s\S]*\nb\.mjs — .*tb\.mjs\nmutants: 1 of 1 possible · detected 0 · survived 1 /);
+    assert.match(mutate(root, ...A).stdout, /^mutants: 1 of 1 possible/);
+});
+
+test('without files or without a test command nothing is run', () => {
+    const root = project();
+    for (const a of [['--files', 'a.mjs'], ['--test', 'true']]) assert.match(mutate(root, ...a).stderr, /^mutate: facet mutate --files/);
+});
+
+test('in an open item the evidence is good only when no more survived than allowed', () => {
+    const root = project();
+    assert.equal(spawnSync(process.execPath, [CLI, 'flow', 'open', 'A', '--route', '', '--force'], { cwd: root, env }).status, 0);
+    const last = () => fs.readFileSync(path.join(root, '.work', 'journal.jsonl'), 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === 'evidence' && e.name === 'mutate').at(-1);
+    const said = (...a) => (mutate(root, ...a), [last().ok, last().value, last().detail]);
+    assert.deepEqual(said(...A), [true, 1, '1/1 killed']);
+    assert.deepEqual(said(...A, ...B), [false, 0.5, '1/2 killed']);
+    assert.deepEqual(said(...A, ...B, '--allow', '1'), [true, 0.5, '1/2 killed']);
+});
